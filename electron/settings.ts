@@ -43,6 +43,9 @@ export interface AppSettings {
   googleDriveAccessToken: string
   googleDriveTokenExpiresAt: number
   googleDriveFolderId: string
+  /** The chosen folder's name as the picker gave it (2026-11-30): the
+   *  lookup by id can answer 404 under drive.file. Set with the id. */
+  googleDriveFolderName: string
   launchAtStartup: boolean
   historyRetentionDays: number
   /** Thumbnail size generation of the history: TARGET_VERSION in
@@ -173,6 +176,7 @@ const store = new Store<AppSettings>({
     googleDriveAccessToken: '',
     googleDriveTokenExpiresAt: 0,
     googleDriveFolderId: '',
+    googleDriveFolderName: '',
     launchAtStartup: true,
     historyRetentionDays: 0,
     thumbnailVersion: 0,
@@ -275,6 +279,7 @@ export function getSettings(): AppSettings {
     googleDriveAccessToken: s.googleDriveAccessToken,
     googleDriveTokenExpiresAt: s.googleDriveTokenExpiresAt,
     googleDriveFolderId: s.googleDriveFolderId,
+    googleDriveFolderName: s.googleDriveFolderName,
     launchAtStartup: s.launchAtStartup,
     historyRetentionDays: s.historyRetentionDays,
     thumbnailVersion: s.thumbnailVersion,

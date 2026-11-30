@@ -1528,6 +1528,21 @@ app.whenReady().then(async () => {
       return { ok: false, error: message }
     }
   })
+  // The Check button in Settings › About (2026-11-30): a check like the
+  // 4-hourly one. It downloads only when the user opted in (Auto-update
+  // Lumia sets autoDownload); otherwise Update downloads and Restart
+  // installs. The result reaches the row through the usual update:status
+  // events; a failure is the caller's toast (the subtitle stays).
+  ipcMain.handle('update:check', async () => {
+    if (isDev || !canWriteInstallDir) return { ok: false }
+    console.log('[autoUpdater] manual check')
+    try {
+      await autoUpdater.checkForUpdates()
+      return { ok: true }
+    } catch (err: unknown) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    }
+  })
   // Renderer reads this to hide the "Check for Updates" menu entry when the
   // current process can't apply updates anyway. Always true in dev so the
   // menu item still works for testing the IPC.
@@ -2875,7 +2890,12 @@ app.whenReady().then(async () => {
       server.close()
       if (activePickerServer === server) activePickerServer = null
       if (activePickerFinish === finish) activePickerFinish = null
-      if (value.folder?.id) setSetting('googleDriveFolderId', value.folder.id)
+      // The name with the id, from whichever page the pick came from
+      // (2026-11-30): the lookup by id can answer 404 under drive.file.
+      if (value.folder?.id) {
+        setSetting('googleDriveFolderId', value.folder.id)
+        setSetting('googleDriveFolderName', value.folder.name ?? '')
+      }
       // Notify the renderer so the Settings UI refreshes its folder display when
       // the picker was launched outside the IPC path (e.g. the Browse button on
       // the OAuth Connected page).
@@ -2943,6 +2963,10 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('gdrive:disconnect', async () => {
+    // A folder picker still open would otherwise store its pick after the
+    // tokens are gone, and show that folder for the next account
+    // (2026-11-30, now that the name is stored).
+    activePickerFinish?.({ success: false, cancelled: true })
     const { googleDriveRefreshToken, googleDriveAccessToken } = getSettings()
     const tokenToRevoke = googleDriveRefreshToken || googleDriveAccessToken
     if (tokenToRevoke) {
@@ -2956,6 +2980,7 @@ app.whenReady().then(async () => {
     setSetting('googleDriveRefreshToken', '')
     setSetting('googleDriveTokenExpiresAt', 0)
     setSetting('googleDriveFolderId', '')
+    setSetting('googleDriveFolderName', '')
     return { success: true }
   })
 

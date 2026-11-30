@@ -15,6 +15,7 @@ interface AppSettings {
   googleDriveAvailable?: boolean
   googleDriveTokenExpiresAt: number
   googleDriveFolderId: string
+  googleDriveFolderName: string
   launchAtStartup: boolean
   historyRetentionDays: number
   lastCaptureKind: 'image' | 'video' | 'scroll'
@@ -291,6 +292,7 @@ declare global {
       }) => void) => void
       installUpdate: () => Promise<void>
       downloadUpdate: () => Promise<{ ok: boolean; error?: string }>
+      checkForUpdates: () => Promise<{ ok: boolean; error?: string }>
       isAutoUpdateAvailable: () => Promise<boolean>
       getAppVersion: () => Promise<string>
       showLogs: () => Promise<void>

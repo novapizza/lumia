@@ -12,6 +12,7 @@ import { codeToKey, conflictOf, eventToBinding, keyActions, keycapsOf, labelOf, 
 import { clampAccent, clampBase, ACCENT_PRESETS, LIGHT_BASE_PRESETS, DARK_BASE_PRESETS, DEFAULTS } from '../../../shared/theme-colors'
 import { OPEN_LUMIA_WHEN, RECORD_COUNTDOWNS, type OpenLumiaWhen } from '../../../shared/capture-settings'
 import { useBadges, markNotesSeenSoon, downloadUpdate, installUpdate } from '../../lib/app-badges'
+import { driveFolderLabel } from '../../lib/drive-folder-label'
 import { useTheme, useThemeMode } from '../../hooks/useTheme'
 import { Segmented } from '../../components/Segmented'
 import { MoveFilesDialog } from '../../components/MoveFilesDialog'
@@ -23,6 +24,7 @@ interface AppSettings {
   // The build has Drive credentials; without them Uploads is hidden.
   googleDriveAvailable: boolean
   googleDriveFolderId: string
+  googleDriveFolderName: string
   launchAtStartup: boolean
   historyRetentionDays: number
   printScreenAsCapture: boolean
@@ -46,6 +48,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   googleDriveConnected: false,
   googleDriveAvailable: false,
   googleDriveFolderId: '',
+  googleDriveFolderName: '',
   launchAtStartup: true,
   historyRetentionDays: 0,
   printScreenAsCapture: false,
@@ -123,11 +126,13 @@ export default function Settings() {
   const [activeSection, setActiveSection] = useState('general')
   const [gdriveConnecting, setGdriveConnecting] = useState(false)
   const [gdrivePicking, setGdrivePicking] = useState(false)
-  // Drive folder names by id: only the id is stored, so the name is looked
-  // up in Drive (gdrive:folderName) or taken from the picker. null = the
-  // lookup failed (the id is shown instead); no entry = not known yet.
+  // Drive folder names by id, looked up in Drive (gdrive:folderName) to
+  // catch a rename; the picker's name is stored in googleDriveFolderName.
+  // null = the lookup failed; no entry = not back yet.
   const [folderNames, setFolderNames] = useState<Record<string, string | null>>({})
   const [confirmingDisconnect, setConfirmingDisconnect] = useState(false)
+  const [gdriveDisconnecting, setGdriveDisconnecting] = useState(false)
+  const [checkingUpdates, setCheckingUpdates] = useState(false)
   const disconnectConfirmTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const [printScreenWarning, setPrintScreenWarning] = useState<{ message: string; detail?: string } | null>(null)
   const [appVersion, setAppVersion] = useState('')
@@ -229,6 +234,7 @@ export default function Settings() {
         googleDriveConnected: !!s.googleDriveConnected,
         googleDriveAvailable: !!s.googleDriveAvailable,
         googleDriveFolderId: s.googleDriveFolderId,
+        googleDriveFolderName: s.googleDriveFolderName ?? '',
         launchAtStartup: s.launchAtStartup,
         historyRetentionDays: s.historyRetentionDays,
         printScreenAsCapture: s.printScreenAsCapture,
@@ -286,7 +292,7 @@ export default function Settings() {
     window.electronAPI?.onGdriveFolderSelected(async () => {
       const s = await window.electronAPI?.getSettings()
       if (!s) return
-      setSettings(prev => ({ ...prev, googleDriveFolderId: s.googleDriveFolderId }))
+      setSettings(prev => ({ ...prev, googleDriveFolderId: s.googleDriveFolderId, googleDriveFolderName: s.googleDriveFolderName ?? '' }))
     })
     // Without this, every visit to Settings adds a permanent ipcRenderer
     // listener (the preload wrapper never removes it): MaxListenersExceeded
@@ -294,8 +300,9 @@ export default function Settings() {
     return () => window.electronAPI?.removeAllListeners('gdrive:folderSelected')
   }, [])
 
-  // Look up the chosen folder's name once per id (also after a pick in the
-  // browser's Connected page, which only hands back the id).
+  // Look up the chosen folder's name once per id, to catch a rename in
+  // Drive. Under drive.file it can answer 404; the stored name then stays
+  // (driveFolderLabel).
   useEffect(() => {
     const id = settings.googleDriveFolderId
     if (!settings.googleDriveConnected || !id || id in folderNames) return
@@ -337,7 +344,7 @@ export default function Settings() {
     if (result?.success) {
       const s = await window.electronAPI?.getSettings()
       if (s) {
-        setSettings(prev => ({ ...prev, googleDriveConnected: !!s.googleDriveConnected, googleDriveFolderId: s.googleDriveFolderId }))
+        setSettings(prev => ({ ...prev, googleDriveConnected: !!s.googleDriveConnected, googleDriveFolderId: s.googleDriveFolderId, googleDriveFolderName: s.googleDriveFolderName ?? '' }))
       }
       // No auto-redirect to the picker: the Connected page in the browser
       // has a "Browse Drive folders" button so the user picks the folder
@@ -358,6 +365,19 @@ export default function Settings() {
     // handler above resets gdriveConnecting.
   }
 
+  // Settings › About's Check button (2026-11-30).
+  const checkForUpdatesNow = async () => {
+    setCheckingUpdates(true)
+    try {
+      const res = await window.electronAPI?.checkForUpdates()
+      if (res && !res.ok && res.error) toastError("Couldn't check for updates", res.error)
+    } catch (err) {
+      toastError("Couldn't check for updates", err)
+    } finally {
+      setCheckingUpdates(false)
+    }
+  }
+
   const handleGdriveDisconnect = async () => {
     if (!confirmingDisconnect) {
       setConfirmingDisconnect(true)
@@ -367,8 +387,17 @@ export default function Settings() {
     }
     if (disconnectConfirmTimerRef.current) clearTimeout(disconnectConfirmTimerRef.current)
     setConfirmingDisconnect(false)
-    await window.electronAPI?.gdriveDisconnect()
-    setSettings(prev => ({ ...prev, googleDriveConnected: false, googleDriveFolderId: '' }))
+    // Main revokes the token with Google first (a network call), so the
+    // row says so until it's done (2026-11-30; it showed Disconnect again).
+    setGdriveDisconnecting(true)
+    try {
+      await window.electronAPI?.gdriveDisconnect()
+      setSettings(prev => ({ ...prev, googleDriveConnected: false, googleDriveFolderId: '', googleDriveFolderName: '' }))
+    } catch (err) {
+      toastError("Couldn't disconnect Google Drive", err)
+    } finally {
+      setGdriveDisconnecting(false)
+    }
   }
 
   const handleGdrivePickFolder = async () => {
@@ -380,10 +409,10 @@ export default function Settings() {
       toastError("Couldn't open folder picker", result?.error)
       return
     }
+    // Main saved both with the pick; mirror them here.
     if (result.folder) {
-      update('googleDriveFolderId', result.folder.id)
       const { id, name } = result.folder
-      setFolderNames(prev => ({ ...prev, [id]: name }))
+      setSettings(prev => ({ ...prev, googleDriveFolderId: id, googleDriveFolderName: name ?? '' }))
     }
   }
 
@@ -450,7 +479,8 @@ export default function Settings() {
   const releaseJumpLock = () => { jumpLockRef.current = false }
 
   const folderId = settings.googleDriveFolderId
-  const folderName = folderId ? folderNames[folderId] : undefined
+  const storedFolderName = settings.googleDriveFolderName
+  const lookedUpName = folderId ? folderNames[folderId] : undefined
 
   return (
     <div className="h-full flex overflow-hidden">
@@ -735,6 +765,11 @@ export default function Settings() {
               >
                 {gdriveConnecting ? (
                   <button onClick={handleGdriveCancelAuth} className={BUTTON}>Cancel</button>
+                ) : gdriveDisconnecting ? (
+                  <button disabled className={BUTTON}>
+                    <Icon name="progress_activity" className="text-[14px] animate-spin" />
+                    Disconnecting…
+                  </button>
                 ) : gdriveConnected ? (
                   // Two-step disconnect: the first click arms it for 3s. No
                   // disarm on blur (2026-11-30): App.tsx takes focus off a
@@ -764,14 +799,14 @@ export default function Settings() {
                 description={
                   !gdriveConnected ? 'Connect an account first.'
                   : !folderId ? <span className="text-warning-text">Pick a folder. Drive uploads fail without one.</span>
-                  : folderName === undefined ? 'Looking up…'
-                  : <span className="select-text">{folderName ?? folderId}</span>
+                  : lookedUpName === undefined && !storedFolderName ? 'Looking up…'
+                  : <span className="select-text">{driveFolderLabel(folderId, storedFolderName, lookedUpName)}</span>
                 }
               >
                 {gdrivePicking ? (
                   <button onClick={handleGdriveCancelPickFolder} className={BUTTON}>Cancel</button>
                 ) : (
-                  <button onClick={handleGdrivePickFolder} disabled={!gdriveConnected} className={BUTTON}>
+                  <button onClick={handleGdrivePickFolder} disabled={!gdriveConnected || gdriveDisconnecting} className={BUTTON}>
                     Browse
                   </button>
                 )}
@@ -921,8 +956,9 @@ export default function Settings() {
           {/* No logo or name: the AppBar shows both on every page. */}
           <Section id="about" title="About">
             <Group>
-              {/* The version, and a newer one when Lumia's own checks find
-                  it (no manual check since 2026-11-22). Then step by step
+              {/* The version, and a newer one when Lumia's own checks or the
+                  Check button find it (manual check back 2026-11-30, it was
+                  gone since 2026-11-22; checks only). Then step by step
                   with the user's consent: Update downloads it, Restart
                   installs it. Both carry the new-things dot (like a changed
                   hotkey's); it goes with the install. Same title in every
@@ -942,20 +978,36 @@ export default function Settings() {
                   // check, none in dev builds, which never check).
                   : badges.latest ? 'Latest version' : undefined}
               >
-                {autoUpdateAvailable && badges.update && (badges.update.phase === 'downloading' ? (
-                  <button disabled className={BUTTON}>Updating…</button>
-                ) : (
-                  <button onClick={badges.update.phase === 'ready' ? installUpdate : downloadUpdate} className={`${BUTTON} relative`}>
-                    {badges.update.phase === 'ready' ? 'Restart' : 'Update'}
-                    <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-accent pointer-events-none" />
-                  </button>
-                ))}
-                {/* Latest version: Update shown disabled, so the button's
-                    place reads the same in every state. Same condition as
-                    the "Latest version" subtitle. */}
-                {autoUpdateAvailable && !badges.update && badges.latest && (
-                  <button disabled className={BUTTON}>Update</button>
-                )}
+                <div className="flex items-center gap-3">
+                  {/* Check now instead of waiting for the next 4-hourly check.
+                      Not while an update downloads or waits for Restart, and
+                      not in dev builds, which never check. */}
+                  {autoUpdateAvailable && !import.meta.env.DEV && badges.update?.phase !== 'downloading' && badges.update?.phase !== 'ready' && (
+                    <button
+                      onClick={() => { void checkForUpdatesNow() }}
+                      disabled={checkingUpdates}
+                      className={ICON_BUTTON}
+                      data-tip="Check"
+                      aria-label="Check for updates"
+                    >
+                      <Icon name="refresh" className={`text-[16px]${checkingUpdates ? ' animate-spin' : ''}`} />
+                    </button>
+                  )}
+                  {autoUpdateAvailable && badges.update && (badges.update.phase === 'downloading' ? (
+                    <button disabled className={BUTTON}>Updating…</button>
+                  ) : (
+                    <button onClick={badges.update.phase === 'ready' ? installUpdate : downloadUpdate} className={`${BUTTON} relative`}>
+                      {badges.update.phase === 'ready' ? 'Restart' : 'Update'}
+                      <span className="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-accent pointer-events-none" />
+                    </button>
+                  ))}
+                  {/* Latest version: Update shown disabled, so the button's
+                      place reads the same in every state. Same condition as
+                      the "Latest version" subtitle. */}
+                  {autoUpdateAvailable && !badges.update && badges.latest && (
+                    <button disabled className={BUTTON}>Update</button>
+                  )}
+                </div>
               </Row>
               {autoUpdateAvailable && (
                 // The user's opt-in to silent updates (main:

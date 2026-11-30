@@ -244,7 +244,10 @@ export async function revokeGoogleToken(token: string): Promise<void> {
   if (!token) return
   await fetch(`https://oauth2.googleapis.com/revoke?token=${encodeURIComponent(token)}`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    // Best effort, and Settings shows "Disconnecting…" until it's done: a
+    // stalled network must not hold it for minutes (2026-11-30).
+    signal: AbortSignal.timeout(10_000),
   })
 }
 

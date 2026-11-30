@@ -40,6 +40,24 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '3.0.2',
+    date: '2026-11-30', // set to the release day in the release commit
+    notes: [
+      {
+        title: 'Check for updates yourself',
+        text: 'Settings › About has a Check button next to Update.',
+      },
+      {
+        kind: 'fix',
+        title: 'Fixed',
+        points: [
+          'The chosen Google Drive folder shows its name, not its id',
+          'Disconnecting Google Drive shows that it is working',
+        ],
+      },
+    ],
+  },
+  {
     version: '3.0.1',
     date: '2026-11-30',
     notes: [
