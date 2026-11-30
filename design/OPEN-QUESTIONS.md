@@ -24,6 +24,8 @@ Every screen, modal and page Jasper hasn't reviewed yet (inventory 2026-11-25). 
 
 ## Built, not tested
 
+- **Live mic bars in the recording toolbar** (2026-11-30, `design/LIVE-MIC-BARS.md`): seen working on macOS by Jasper the same day. Left: Windows (an `AudioContext` in the hidden recorder window), checked by a colleague after the merge. Also seen in review, older than the bars: the Mic turned on early in the countdown, before the recorder has the mic, is lost (the button says on, nothing is recorded).
+
 - **Google Drive in the 3.0 release** (Jasper, 2026-11-30): three faults, only testable in a build with the four `MAIN_VITE_GDRIVE_*` values (the next release):
   - **Uploads failed** with `net::ERR_INVALID_ARGUMENT`: the resumable PUT went through `net.request` with a hand-set `Content-Length`, which Electron 42 refuses (tested in a bare Electron 42.4.1). Now `electron/put-file.ts`, Node's `fetch` with the file streamed (unit-tested, and run in Electron's main process). To check: upload an image and a recording to Drive.
   - **Disconnect never went through**: the button disarmed `onBlur`, and `App.tsx` takes focus off at pointerup, before the click; `onBlur` removed (`Settings.tsx`). To check: Disconnect, Confirm disconnect, the row shows Connect.
