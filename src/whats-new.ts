@@ -41,7 +41,7 @@ export interface Release {
 export const RELEASES: Release[] = [
   {
     version: '3.0.2',
-    date: '2026-11-30', // set to the release day in the release commit
+    date: '2026-11-30',
     notes: [
       {
         title: 'Check for updates yourself',
