@@ -5,10 +5,13 @@
 //   - stdin:  one query per line:
 //       "x y"  — point query in screen-DIP / points (top-left origin).
 //       "list" — enumerate all eligible windows, front-to-back.
-//       "mc"   — "1" while Mission Control (or App Exposé / Launchpad) is
-//                 showing: a window of the Dock or WindowManager covering most
-//                 of a display. Read from the live window list; macOS has no
-//                 API for it. "0" otherwise.
+//       "mc"   — the ids of the Dock and WindowManager windows covering
+//                 most of a display, comma-separated ("" for none). Mission
+//                 Control (or App Exposé / Launchpad) brings new ones; main
+//                 compares against the ones on screen when the overlay
+//                 opened, since the Dock can keep one up all the time
+//                 (electron/mission-control.ts). Read from the live window
+//                 list; macOS has no API for it.
 //       "front" — bundle id of the app owning the frontmost normal window
 //                 (Lumia excluded), "" when none. Read from the live window
 //                 list, not NSWorkspace (whose frontmostApplication goes stale
@@ -128,9 +131,10 @@ while let line = readLine(strippingNewline: true) {
         var ids = [CGDirectDisplayID](repeating: 0, count: 16)
         CGGetActiveDisplayList(16, &ids, &displayCount)
         let screens = ids.prefix(Int(displayCount)).map { CGDisplayBounds($0) }
-        var active = false
+        var covering: [String] = []
         for w in info {
             guard let layer = w[kCGWindowLayer as String] as? Int, layer >= 0,
+                  let id = w[kCGWindowNumber as String] as? Int,
                   let pid = w[kCGWindowOwnerPID as String] as? Int,
                   let boundsDict = w[kCGWindowBounds as String] as? NSDictionary,
                   let b = CGRect(dictionaryRepresentation: boundsDict) else { continue }
@@ -140,9 +144,9 @@ while let line = readLine(strippingNewline: true) {
             if screens.contains(where: { s in
                 let i = s.intersection(b)
                 return !i.isNull && i.width * i.height >= 0.9 * s.width * s.height
-            }) { active = true; break }
+            }) { covering.append(String(id)) }
         }
-        print(active ? "1" : "0")
+        print(covering.joined(separator: ","))
         continue
     }
 

@@ -1333,7 +1333,8 @@ export default function Editor() {
       {/* ── Toast ── solid, no blur or slide (2026-11-22) */}
 
       {/* ── The editor's file actions, in the AppBar's slot (2026-11-22; it
-           had its own top bar): Copy · Save · Delete · Upload. Zoom and History
+           had its own top bar): Copy · Save · Upload · Delete (Delete last,
+           Jasper 2026-11-30). Zoom and History
            moved into the floating toolbar (2026-11-23). ── */}
       <AppBarControls>
         {!isVideo && (
@@ -1358,7 +1359,7 @@ export default function Editor() {
           <div className="flex items-center gap-3">
             {/* Icon buttons only, like the rest of the AppBar (2026-11-22;
                  text buttons tried): the list rows' icons and tooltips. */}
-            {[...fileBtns, ...(historyId ? [DELETE_SLOT] : []), ...(uploadBtn ? [uploadBtn] : [])].map((btn) => {
+            {[...fileBtns, ...(uploadBtn ? [uploadBtn] : []), ...(historyId ? [DELETE_SLOT] : [])].map((btn) => {
               if (btn === DELETE_SLOT) return (
                 <button
                   key="delete"

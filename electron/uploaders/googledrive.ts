@@ -1,5 +1,5 @@
-import { net } from 'electron'
-import { open, stat } from 'fs/promises'
+import { stat } from 'fs/promises'
+import { putFile } from '../put-file'
 import type { UploadResult } from '../types'
 import { localTimestamp } from '../utils'
 
@@ -128,78 +128,6 @@ export async function uploadToGoogleDrive(
   return { destination: 'google-drive', success: true, url: viewUrl }
 }
 
-/** PUT a file to a URL, streaming it from disk through Electron's net stack
- *  with a known Content-Length. The body is written one bounded chunk at a
- *  time, awaiting each write's flush callback for backpressure — so a large
- *  recording never lands in memory (peak ≈ one chunk), unlike a `body: buffer`
- *  fetch which holds the whole file plus an undici copy. */
-async function netPutFile(
-  url: string,
-  headers: Record<string, string>,
-  filePath: string,
-  size: number,
-): Promise<{ ok: boolean; status: number; body: string }> {
-  const req = net.request({ url, method: 'PUT', useSessionCookies: false })
-  for (const [k, v] of Object.entries(headers)) req.setHeader(k, v)
-  req.setHeader('Content-Length', String(size))
-
-  // A connection error must be able to unblock a write we're awaiting — the
-  // flush callback never fires once the socket is gone, so without this the
-  // upload would hang forever on a mid-transfer network drop. `failed` rejects
-  // on 'error'; it carries its own .catch so it never leaks an unhandled
-  // rejection when nothing happens to be racing it.
-  let failConnection: ((e: Error) => void) | null = null
-  const failed = new Promise<never>((_, rej) => { failConnection = rej })
-  failed.catch(() => { /* consumed via Promise.race below, or never rejected */ })
-
-  // Attach response/error handlers synchronously, before any body is written.
-  const responsePromise = new Promise<{ ok: boolean; status: number; body: string }>((resolve, reject) => {
-    req.on('response', res => {
-      const chunks: Buffer[] = []
-      res.on('data', (c: Buffer) => chunks.push(c))
-      res.on('end', () => resolve({
-        ok: res.statusCode >= 200 && res.statusCode < 300,
-        status: res.statusCode,
-        body: Buffer.concat(chunks).toString('utf8'),
-      }))
-      res.on('error', reject)
-    })
-    req.on('error', err => { reject(err); failConnection?.(err) })
-  })
-
-  const CHUNK = 1024 * 1024
-  const fh = await open(filePath, 'r')
-  try {
-    const buf = Buffer.allocUnsafe(CHUNK)
-    let position = 0
-    while (position < size) {
-      const { bytesRead } = await fh.read(buf, 0, CHUNK, position)
-      if (bytesRead <= 0) break
-      position += bytesRead
-      // Copy out the slice: buf is reused for the next read, and the flush
-      // callback only guarantees the chunk was accepted, not that the source
-      // bytes are no longer referenced.
-      const chunk = Buffer.from(buf.subarray(0, bytesRead))
-      // write()'s flush callback (3rd arg) is the only backpressure signal —
-      // Electron's ClientRequest.write returns void, not the usual boolean.
-      // Race it against `failed` so a connection drop rejects instead of hangs.
-      await Promise.race([
-        new Promise<void>(res => req.write(chunk, undefined, () => res())),
-        failed,
-      ])
-    }
-    req.end()
-  } catch (err) {
-    try { req.abort() } catch { /* already gone */ }
-    responsePromise.catch(() => { /* aborted — don't leak an unhandled rejection */ })
-    throw err
-  } finally {
-    await fh.close()
-  }
-
-  return responsePromise
-}
-
 /**
  * Upload a file on disk (typically a video recording) using Google Drive's
  * resumable upload protocol. Multipart upload caps out at 5 MB, which most
@@ -255,7 +183,7 @@ export async function uploadFileToGoogleDrive(
     return { destination: 'google-drive', success: false, error: 'Upload init returned no session URL' }
   }
 
-  const put = await netPutFile(sessionUrl, { 'Content-Type': contentType }, filePath, size)
+  const put = await putFile(sessionUrl, contentType, filePath, size)
   if (!put.ok) {
     return { destination: 'google-drive', success: false, error: `HTTP ${put.status}: ${put.body}` }
   }

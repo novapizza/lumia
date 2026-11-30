@@ -10,7 +10,8 @@ import { Readable } from 'stream'
 import { setupCapture, getFrozenBgrForDisplay, prewarmDesktopCapturer, clearFrozenCache, refreezeAfterMissionControl } from './capture'
 import { prewarmNativeCapture } from './native-screen'
 import { traceMark, traceExpect, traceSettle, traceFlush } from './capture-trace'
-import { prewarmMacWindowPick, frontMacAppBundle, missionControlActive, listMacWindows, activateMacApp } from './mac-window-pick'
+import { prewarmMacWindowPick, frontMacAppBundle, missionControlWindows, listMacWindows, activateMacApp } from './mac-window-pick'
+import { missionControlOpened } from './mission-control'
 import { macSnapAvailable } from './mac-screen-snap'
 import { setupMemoryLogging, labelWebContents, logMilestone } from './mem-metrics'
 import { getIccFromPng, tagPngWithIcc } from './png-icc'
@@ -515,12 +516,20 @@ function startMissionControlWatch() {
   stopMissionControlWatch()
   if (process.platform !== 'darwin') return
   trackActivation()
-  let busy = false
+  // Covering windows already up when the overlay opens aren't Mission
+  // Control (the Dock keeps one with "Click wallpaper to reveal desktop" on
+  // Always; electron/mission-control.ts). Polls wait for the baseline.
+  let baseline: Set<number> | null = null
+  let busy = true
+  void missionControlWindows().then(ids => {
+    baseline = new Set(ids)
+    if (ids.length) console.log(`[mission-control] ${ids.length} covering window(s) up at open, ignored: ${ids.join(',')}`)
+  }).finally(() => { busy = false })
   missionControlTimer = setInterval(async () => {
-    if (busy || overlayWindows.size === 0) return
+    if (busy || !baseline || overlayWindows.size === 0) return
     busy = true
     try {
-      const active = await missionControlActive()
+      const active = missionControlOpened(await missionControlWindows(), baseline)
       if (overlayWindows.size === 0) return
       if (active && !overlaysAside) stepOverlaysAside()
       else if (!active && overlaysAside) await bringOverlaysBack()
@@ -2921,9 +2930,14 @@ app.whenReady().then(async () => {
   // The chosen folder's name for Settings (only its id is stored).
   ipcMain.handle('gdrive:folderName', async (_e, folderId: string) => {
     if (typeof folderId !== 'string' || !folderId) return { error: 'No folder id' }
+    // Settings shows the id when this fails (2026-11-30: seen in the 3.0
+    // release, cause unknown), so the reason goes to the log.
     try {
-      return await getDriveFolderName(folderId)
+      const res = await getDriveFolderName(folderId)
+      if ('error' in res) console.warn(`[gdrive] folder name lookup failed: ${res.error}`)
+      return res
     } catch (err) {
+      console.warn('[gdrive] folder name lookup threw', err)
       return { error: err instanceof Error ? err.message : String(err) }
     }
   })
