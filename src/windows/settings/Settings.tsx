@@ -736,13 +736,12 @@ export default function Settings() {
                 {gdriveConnecting ? (
                   <button onClick={handleGdriveCancelAuth} className={BUTTON}>Cancel</button>
                 ) : gdriveConnected ? (
-                  // Two-step disconnect: the first click arms it for 3s.
+                  // Two-step disconnect: the first click arms it for 3s. No
+                  // disarm on blur (2026-11-30): App.tsx takes focus off a
+                  // button at pointerup, before its click, so the second
+                  // click always landed on a disarmed button and re-armed it.
                   <button
                     onClick={handleGdriveDisconnect}
-                    onBlur={() => {
-                      if (disconnectConfirmTimerRef.current) clearTimeout(disconnectConfirmTimerRef.current)
-                      setConfirmingDisconnect(false)
-                    }}
                     // DANGER_BUTTON (grey, red under the pointer, like every
                     // delete); armed, red on the danger-subtle fill.
                     className={confirmingDisconnect

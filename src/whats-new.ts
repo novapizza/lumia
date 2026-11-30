@@ -40,6 +40,26 @@ export interface Release {
 
 export const RELEASES: Release[] = [
   {
+    version: '3.0.1',
+    date: '2026-11-30', // set to the release day in the release commit
+    notes: [
+      {
+        kind: 'improve',
+        title: 'Moved Delete to the end',
+        text: 'In the editor, Upload now comes before Delete.',
+      },
+      {
+        kind: 'fix',
+        title: 'Fixed',
+        points: [
+          'Region capture works again when the Dock is always shown',
+          'Uploads to Google Drive work again',
+          'Disconnect in Settings › Uploads disconnects Google Drive again',
+        ],
+      },
+    ],
+  },
+  {
     version: '3.0.0',
     date: '2026-11-28',
     notes: [

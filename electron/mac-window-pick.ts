@@ -16,6 +16,7 @@ import { app } from 'electron'
 import { existsSync } from 'fs'
 import { resolve, join } from 'path'
 import readline from 'readline'
+import { parseMissionControlIds } from './mission-control'
 
 export interface WindowRect {
   x: number; y: number; width: number; height: number
@@ -237,17 +238,20 @@ export function frontMacAppBundle(): Promise<string> {
   })
 }
 
-/** True while Mission Control (or App Exposé / Launchpad) is showing, from
- *  the helper's `mc` heuristic. The capture overlay steps aside for it. */
-export function missionControlActive(): Promise<boolean> {
-  return new Promise<boolean>(res => {
-    if (!startHelper() || !proc) { res(false); return }
-    lineQueue.push((line: string) => res(line.trim() === '1'))
+/** The ids of the Dock / WindowManager windows covering most of a display
+ *  (the helper's `mc`). Mission Control (or App Exposé / Launchpad) brings
+ *  new ones; `missionControlOpened` in mission-control.ts compares them with
+ *  the ones up when the overlay opened. The capture overlay steps aside for
+ *  it. */
+export function missionControlWindows(): Promise<number[]> {
+  return new Promise<number[]>(res => {
+    if (!startHelper() || !proc) { res([]); return }
+    lineQueue.push((line: string) => res(parseMissionControlIds(line)))
     try {
       proc.stdin.write('mc\n')
     } catch {
       const handler = lineQueue.pop()
-      handler?.('0')
+      handler?.('')
       try { proc.kill() } catch { /* */ }
       proc = null
     }
