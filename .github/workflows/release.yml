@@ -101,7 +101,20 @@ jobs:
       # build/build-minimal-ffmpeg-mac.sh) — embed-ffmpeg.cjs requires these
       # per arch (LGPL-only; packaging fails without them). macos-latest is
       # arm64, so the x64 binary is cross-compiled via `clang -arch x86_64`.
+      # Restored from the cache ffmpeg-cache.yml keeps on master (a tag run
+      # can't restore a cache an earlier tag saved); built here on a miss.
+      # embed-ffmpeg.cjs checks the licence of whichever binary it gets.
+      - name: Restore minimal ffmpeg (arm64 + x64)
+        id: ffmpeg-mac
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/minimal-ffmpeg/dist/ffmpeg-darwin-arm64
+            build/minimal-ffmpeg/dist/ffmpeg-darwin-x64
+          key: ffmpeg-min-mac-${{ hashFiles('build/build-minimal-ffmpeg-mac.sh') }}
+
       - name: Build minimal ffmpeg (arm64 + x64)
+        if: steps.ffmpeg-mac.outputs.cache-hit != 'true'
         run: |
           bash build/build-minimal-ffmpeg-mac.sh arm64 build/minimal-ffmpeg/dist
           bash build/build-minimal-ffmpeg-mac.sh x64 build/minimal-ffmpeg/dist
@@ -155,13 +168,23 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
+      # From the cache ffmpeg-cache.yml keeps on master; built on a miss.
+      - name: Restore minimal ffmpeg
+        id: ffmpeg-win
+        uses: actions/cache/restore@v6
+        with:
+          path: dist-ffmpeg/ffmpeg.exe
+          key: ffmpeg-min-win-${{ hashFiles('build/build-minimal-ffmpeg-win.sh') }}
+
       - name: Install mingw-w64 toolchain
+        if: steps.ffmpeg-win.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             gcc-mingw-w64-x86-64 make nasm pkg-config curl xz-utils
 
       - name: Cross-compile minimal ffmpeg
+        if: steps.ffmpeg-win.outputs.cache-hit != 'true'
         run: bash build/build-minimal-ffmpeg-win.sh dist-ffmpeg
 
       - name: Upload ffmpeg artifact

@@ -1,0 +1,79 @@
+name: ffmpeg cache
+
+# Keeps the minimal ffmpeg builds in the Actions cache on master, so release
+# runs restore them instead of compiling ffmpeg from source every time
+# (the macOS job built it twice, arm64 + x64, on each release).
+#
+# Why a workflow of its own: releases run on a tag, and a tag run can only
+# restore caches saved on that tag or on the default branch, so a cache a
+# release saved would never reach the next one. This runs on master.
+#
+# - push: when a build script changes, the key changes and the new binaries
+#   are built and saved here.
+# - schedule: GitHub drops a cache nobody used for 7 days; a restore twice
+#   a week keeps it (a miss builds and saves it again).
+# - workflow_dispatch: by hand, e.g. after clearing the cache.
+#
+# The keys and paths must match the restore steps in release.yml exactly.
+# A miss there is never fatal: the release builds ffmpeg itself, as before.
+on:
+  push:
+    branches: [master]
+    paths:
+      - build/build-minimal-ffmpeg-mac.sh
+      - build/build-minimal-ffmpeg-win.sh
+      - .github/workflows/ffmpeg-cache.yml
+  schedule:
+    - cron: '0 3 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Minimal ffmpeg (macOS arm64 + x64)
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Restore or save minimal ffmpeg
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: |
+            build/minimal-ffmpeg/dist/ffmpeg-darwin-arm64
+            build/minimal-ffmpeg/dist/ffmpeg-darwin-x64
+          key: ffmpeg-min-mac-${{ hashFiles('build/build-minimal-ffmpeg-mac.sh') }}
+
+      - name: Build minimal ffmpeg (arm64 + x64)
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          bash build/build-minimal-ffmpeg-mac.sh arm64 build/minimal-ffmpeg/dist
+          bash build/build-minimal-ffmpeg-mac.sh x64 build/minimal-ffmpeg/dist
+
+  win:
+    name: Minimal ffmpeg (Windows x64)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Restore or save minimal ffmpeg
+        id: cache
+        uses: actions/cache@v6
+        with:
+          path: dist-ffmpeg/ffmpeg.exe
+          key: ffmpeg-min-win-${{ hashFiles('build/build-minimal-ffmpeg-win.sh') }}
+
+      - name: Install mingw-w64 toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc-mingw-w64-x86-64 make nasm pkg-config curl xz-utils
+
+      - name: Cross-compile minimal ffmpeg
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: bash build/build-minimal-ffmpeg-win.sh dist-ffmpeg
