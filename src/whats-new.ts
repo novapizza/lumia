@@ -52,7 +52,7 @@ export const RELEASES: Release[] = [
         title: 'Fixed',
         points: [
           'The chosen Google Drive folder shows its name, not its id',
-          'Disconnecting Google Drive shows that it is working',
+          'Disconnecting Google Drive shows that it is working with a spinner',
         ],
       },
     ],
@@ -70,7 +70,7 @@ export const RELEASES: Release[] = [
         kind: 'fix',
         title: 'Fixed',
         points: [
-          'Region capture works again when the Dock is always shown',
+          'Region capture no longer ignores clicks and Esc on some Macs',
           'Uploads to Google Drive work again',
           'Disconnect in Settings › Uploads disconnects Google Drive again',
         ],
