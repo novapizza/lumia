@@ -57,6 +57,7 @@ import { autoUpdater } from 'electron-updater'
 import log from 'electron-log'
 import { dockTrace } from './dock-trace'
 import { captureBarTop } from '../shared/capture-bar'
+import { parseReleaseNotes, feedUrlFromAppUpdateYml, type Release } from '../shared/release-notes'
 
 log.transports.file.level = 'info'
 log.transports.console.level = 'info'
@@ -95,6 +96,35 @@ protocol.registerSchemesAsPrivileged([
 ])
 
 const isDev = !app.isPackaged
+
+// The last good list and when it came, and the fetch in flight. Asked at
+// launch and each time Settings opens: a good list is reused for 5 minutes
+// (the file's own cache time), a failure isn't kept (offline at a login
+// start, a later Settings visit tries again) and never drops a good list.
+let releaseNotesGood: { at: number; value: Release[] } | null = null
+let releaseNotesInFlight: Promise<Release[] | null> | null = null
+/** The published release notes, checked (shared/release-notes.ts), or null. */
+function remoteReleaseNotes(): Promise<Release[] | null> {
+  if (isDev) return Promise.resolve(null)
+  if (releaseNotesGood && Date.now() - releaseNotesGood.at < 5 * 60_000) return Promise.resolve(releaseNotesGood.value)
+  if (!releaseNotesInFlight) {
+    releaseNotesInFlight = (async () => {
+      try {
+        const yml = await readFile(join(process.resourcesPath, 'app-update.yml'), 'utf8')
+        const base = feedUrlFromAppUpdateYml(yml)
+        if (!base) return null
+        const res = await fetch(`${base}/release-notes.json`, { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+        if (!res.ok) return null
+        const value = parseReleaseNotes(await res.json())
+        if (value) releaseNotesGood = { at: Date.now(), value }
+        return value
+      } catch {
+        return null
+      }
+    })().then(value => value ?? releaseNotesGood?.value ?? null).finally(() => { releaseNotesInFlight = null })
+  }
+  return releaseNotesInFlight
+}
 
 // Only allow a single running instance — prevents cache/lock conflicts
 // (cache_util_win.cc "Access is denied" errors) when the user relaunches
@@ -1547,6 +1577,12 @@ app.whenReady().then(async () => {
   // current process can't apply updates anyway. Always true in dev so the
   // menu item still works for testing the IPC.
   ipcMain.handle('update:available', () => isDev || canWriteInstallDir)
+  // Release notes from the update server (2026-11-30), published by CI
+  // from src/whats-new.ts, so a note changed on master reaches apps without
+  // a release. At launch and when Settings opens (remoteReleaseNotes); null
+  // (the bundled notes) in dev, without app-update.yml, offline or for
+  // anything the check rejects.
+  ipcMain.handle('releaseNotes:get', () => remoteReleaseNotes())
 
   ipcMain.handle('app:version', () => app.getVersion())
 
