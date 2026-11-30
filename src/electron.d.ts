@@ -92,6 +92,7 @@ declare global {
       getFilmstrip: (id: string) => Promise<{ url: string } | null>
       saveFilmstrip: (id: string, dataUrl: string, thumbnailDataUrl?: string) => Promise<boolean>
       filmstripCanRun: () => Promise<boolean>
+      getRecordingLevels: (id: string) => Promise<Uint8Array | null>
       reportFileGone: (id: string, kind: 'thumbnail' | 'strip') => Promise<boolean>
       deleteHistoryItem: (id: string) => Promise<boolean>
       deleteHistoryItems: (ids: string[]) => Promise<number>
@@ -199,7 +200,7 @@ declare global {
       recorderSaveBegin: () => Promise<{ ok: boolean }>
       recorderSaveChunk: (chunk: ArrayBuffer) => Promise<{ ok: boolean }>
       /** `fps`: the rate the recorder ran at, saved on the row (`HistoryItem.fps`). */
-      recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string) => Promise<{ filePath: string }>
+      recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string, levels?: Uint8Array, hasAudio?: boolean) => Promise<{ filePath: string }>
       onRecorderBegin: (cb: () => void) => void
       onRecorderPause: (cb: () => void) => void
       onRecorderResume: (cb: () => void) => void

@@ -31,7 +31,7 @@ import { getSettings, resolveSaveStartDir, rememberSaveDir } from './settings'
 import { localTimestamp } from './utils'
 import { loadRoute } from './load-route'
 import { recordingFps } from '../shared/recording'
-import { writeThumbnailFromDataUrl, resolveThumbnailUrl, writeStripFromDataUrl } from './thumbnail'
+import { writeThumbnailFromDataUrl, resolveThumbnailUrl, writeStripFromDataUrl, writeLevels } from './thumbnail'
 import { openAnnotation, closeAnnotation, destroyAnnotation, isAnnotationOpen, setupAnnotation } from './annotation'
 import { forceWindowsExcludeFromCapture, focusOwnWindowForeground } from './native-input'
 import { getSinglePickTarget } from './window-list'
@@ -615,6 +615,8 @@ async function recordHistoryAndNotify(
   durationMs: number,
   fps: number,
   stripDataUrl?: string,
+  levels?: unknown,
+  hasAudio?: boolean,
 ): Promise<{ filePath: string; historyId?: string }> {
   const filename = basename(filePath)
 
@@ -637,6 +639,10 @@ async function recordHistoryAndNotify(
       // The filmstrip the recorder collected (absent if it sent none: the
       // editor then decodes one).
       stripFile: writeStripFromDataUrl(id, stripDataUrl),
+      // The mic's loudness for the editor's waveform, and whether there was
+      // a mic track at all (2026-11-30, shared/audio-levels.ts).
+      levelsFile: writeLevels(id, levels),
+      hasAudio,
       type: 'recording',
       source: recordingSource ? await recordingSource : undefined,
       captureMode: recordingMode ?? undefined,
@@ -959,7 +965,7 @@ export function setupVideo() {
     return { ok: true }
   })
 
-  ipcMain.handle('recorder:save-end', async (_e, thumbnailDataUrl: string, durationMs: number, rawFps?: number, stripDataUrl?: string) => {
+  ipcMain.handle('recorder:save-end', async (_e, thumbnailDataUrl: string, durationMs: number, rawFps?: number, stripDataUrl?: string, levels?: unknown, hasAudio?: unknown) => {
     // The rate the recorder ran at, kept on the row for the editor's frame step.
     const fps = recordingFps(rawFps)
     const stream = recordingWriteStream
@@ -992,7 +998,7 @@ export function setupVideo() {
       // Decided before the "Video recorded" message, so it's the in-app
       // toast when the editor is about to open (claimEditorAfterCapture).
       const openEditor = claimEditorAfterCapture('video')
-      const { historyId } = await recordHistoryAndNotify(filePath, thumbnailDataUrl, durationMs, fps, typeof stripDataUrl === 'string' ? stripDataUrl : undefined)
+      const { historyId } = await recordHistoryAndNotify(filePath, thumbnailDataUrl, durationMs, fps, typeof stripDataUrl === 'string' ? stripDataUrl : undefined, levels, typeof hasAudio === 'boolean' ? hasAudio : undefined)
       sendToToolbar('toolbar:state', { phase: 'done' })
 
       // Open the freshly-saved recording in the video annotator (same pattern
@@ -1021,6 +1027,7 @@ export function setupVideo() {
             name: basename(filePath),
             historyId,
             fps,
+            hasAudio: typeof hasAudio === 'boolean' ? hasAudio : undefined,
           }))
           if (!main.isDestroyed()) { main.show(); main.focus() }
         }

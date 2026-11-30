@@ -48,6 +48,18 @@ differ. The image editor: `IMAGE-EDITOR.md`.
   2026-11-18).
 
 
+## Audio waveform (2026-11-30)
+
+What for (Jasper): see where talking starts, spot silent stretches (for trimming by audio, later), check that the mic recorded. New recordings only, no decoding of older files.
+
+- **When**: while the editor is unmuted; mute hides it at once. Older recordings and recordings with the Mic never on show frames only.
+- **Look** (locked in mockups, `.superpowers/brainstorm/19761-1796040809/content/waveform-shared-border-v3.html`): bars 2px wide, 1px apart, white at 92%, standing on the strip's bottom edge, up to 24px tall (of the 60px strip); a 1px edge in black at 55% on each bar's top and sides, the 1px gap between two bars their shared border (as tall as the taller one), all edges one path filled once so nothing stacks; no band behind it. Silence is the minimum 1px bar. Tried and dropped: a dark band behind the bars (with and without an outline), the bars in their own lane under the strip, a mirrored waveform over dimmed frames, video-pink bars, a connected outlined shape, wider bars, silence drawn as nothing.
+- **Layering**: over the frames, under the outside-trim dims (so it fades with the frames), the purple frame and the playhead.
+- **Scale**: each bar the loudest 50 ms slot it covers; -50 dB or quieter is the minimum bar, 0 dB full height. Loud speech can clip with Chromium's automatic gain control, which stays on (Jasper: it keeps normal speech from being too quiet; off, normal speech was ~15 dB quieter); clipping shows at full height.
+- **Data**: the recorder measures the mic's peak every 50 ms of recorded time (`AnalyserNode`, `RecordedClock`: a pause adds nothing, the Mic off measures as silence) and saves one byte per slot with the recording (`levelsFile`), plus `hasAudio` (the Mic on at some point). `shared/audio-levels.ts` holds the maths (unit-tested).
+- **Later**: trimming by audio; a live voice indicator in the recording toolbar (a steady line reacting while the Mic is on, hidden when it's off), from the same measuring.
+- **Known small gaps** (review, 2026-11-30): the waveform spreads over the clip rather than being placed by time (up to ~5% drift on 1-2 s clips); the analyser window (~85 ms) is wider than a slot; the Mic turned on and off only during a pause counts as audio.
+
 ## Intent
 
 The video editor (`/editor` with a recording) should look and behave like

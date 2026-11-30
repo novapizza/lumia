@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFilmstrip: (id: string) => ipcRenderer.invoke('filmstrip:get', id),
   saveFilmstrip: (id: string, dataUrl: string, thumbnailDataUrl?: string) => ipcRenderer.invoke('filmstrip:save', id, dataUrl, thumbnailDataUrl),
   filmstripCanRun: () => ipcRenderer.invoke('filmstrip:canRun'),
+  getRecordingLevels: (id: string) => ipcRenderer.invoke('recording:levels', id),
   // A row's preview or strip failed to load in the window: main checks the
   // file and, if it's gone, clears it from the row so it's made again.
   reportFileGone: (id: string, kind: 'thumbnail' | 'strip') => ipcRenderer.invoke('history:fileGone', id, kind),
@@ -259,8 +260,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // contiguous ArrayBuffer or blows the structured-clone limit over IPC.
   recorderSaveBegin: () => ipcRenderer.invoke('recorder:save-begin'),
   recorderSaveChunk: (chunk: ArrayBuffer) => ipcRenderer.invoke('recorder:save-chunk', chunk),
-  recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string) =>
-    ipcRenderer.invoke('recorder:save-end', thumbnailDataUrl, durationMs, fps, stripDataUrl),
+  recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string, levels?: Uint8Array, hasAudio?: boolean) =>
+    ipcRenderer.invoke('recorder:save-end', thumbnailDataUrl, durationMs, fps, stripDataUrl, levels, hasAudio),
   onRecorderBegin: (cb: () => void) => ipcRenderer.on('recorder:begin', cb),
   onRecorderPause: (cb: () => void) => ipcRenderer.on('recorder:pause', cb),
   onRecorderResume: (cb: () => void) => ipcRenderer.on('recorder:resume', cb),

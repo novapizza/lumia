@@ -17,7 +17,7 @@ import { uploadLinksOf } from './upload-choice'
 export async function editorStateFor(item: HistoryItem): Promise<Record<string, unknown> | null> {
   if (item.fileMissing) return null
   if (item.type === 'recording') {
-    return { kind: 'video', filePath: item.filePath, trimmedFilePath: item.annotatedFilePath, trim: item.trim, fps: item.fps, name: item.name, historyId: item.id, annotations: item.annotations, uploadLinks: uploadLinksOf(item.uploads) }
+    return { kind: 'video', filePath: item.filePath, trimmedFilePath: item.annotatedFilePath, trim: item.trim, fps: item.fps, hasAudio: item.hasAudio, name: item.name, historyId: item.id, annotations: item.annotations, uploadLinks: uploadLinksOf(item.uploads) }
   }
   let dataUrl: string | null | undefined = item.dataUrl
   if (!dataUrl && item.filePath) dataUrl = await window.electronAPI?.readHistoryFile(item.filePath) ?? null

@@ -57,6 +57,7 @@ import { autoUpdater } from 'electron-updater'
 import log from 'electron-log'
 import { dockTrace } from './dock-trace'
 import { captureBarTop } from '../shared/capture-bar'
+import { LEVELS_MAX_BYTES } from '../shared/audio-levels'
 
 log.transports.file.level = 'info'
 log.transports.console.level = 'info'
@@ -393,6 +394,7 @@ export async function openHistoryItemInEditor(
       trimmedFilePath: item.annotatedFilePath,
       trim: item.trim,
       fps: item.fps,
+      hasAudio: item.hasAudio,
       name: item.name ?? (item.filePath ? basename(item.filePath) : 'Recording'),
       historyId: item.id,
       annotations: item.annotations,
@@ -1765,6 +1767,20 @@ app.whenReady().then(async () => {
     return url ? { url } : null
   })
   ipcMain.handle('filmstrip:canRun', (): boolean => !isRecordingActive())
+  // A recording's mic levels for the editor's waveform (2026-11-30,
+  // shared/audio-levels.ts); null for rows without (older recordings, no mic).
+  ipcMain.handle('recording:levels', async (_e, id: string): Promise<Uint8Array | null> => {
+    const item = typeof id === 'string' ? historyStore.get(id) : null
+    if (!item?.levelsFile) return null
+    const path = resolve(normalize(thumbnailPathFor(item.levelsFile)))
+    if (!isAllowedPath(path)) return null
+    try {
+      const bytes = await readFile(path)
+      return bytes.length > 0 && bytes.length <= LEVELS_MAX_BYTES ? new Uint8Array(bytes) : null
+    } catch {
+      return null
+    }
+  })
   // Whether a row has a preview or a strip is read from the row, never from
   // the disk (2026-11-27: two stats per row per day read otherwise). A file
   // deleted outside Lumia is found by the window, when it fails to load,
@@ -2133,11 +2149,20 @@ app.whenReady().then(async () => {
       const strip = resolve(normalize(thumbnailPathFor(item.stripFile)))
       if (isAllowedPath(strip)) await fs.unlink(strip).catch(() => { /* already gone */ })
     }
+    // The mic levels describe the original: they go with a trimmed upload,
+    // whose timeline is shorter (2026-11-30). The upload still has its
+    // sound, so hasAudio stays.
+    const dropLevels = !!item.trim && !!item.levelsFile
+    if (dropLevels) {
+      const levels = resolve(normalize(thumbnailPathFor(item.levelsFile!)))
+      if (isAllowedPath(levels)) await fs.unlink(levels).catch(() => { /* already gone */ })
+    }
     const updated = historyStore.update(id, {
       annotations: undefined,
       annotatedFilePath: undefined,
       trim: undefined,
       stripFile: undefined,
+      ...(dropLevels ? { levelsFile: undefined } : {}),
       ...(item.trim ? { durationMs: Math.max(0, item.trim.endMs - item.trim.actualStartMs) } : {}),
     })
     if (!updated) return { ok: false, error: 'History item not found' }

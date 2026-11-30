@@ -3,6 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { Icon } from './Icon'
 import { ICON_BUTTON, ACCENT_ICON_BUTTON } from './button-classes'
 import { paintStrip, type StripSprite } from '../lib/filmstrip-build'
+import { paintWaveform } from '../lib/waveform-paint'
 /** Format ms as m:ss.cc. Every time in the bar uses it: hundredths so a
  *  single-frame step (≈33 ms at the recorder's 30 fps) visibly changes the readout. */
 export function formatPlayheadTime(ms: number): string {
@@ -39,6 +40,11 @@ interface TrackProps {
   /** The filmstrip of the ORIGINAL recording (hooks/useFilmstrip.ts), or
    *  null while there is none yet: the track is empty until then. */
   filmstrip: StripSprite | null
+  /** The mic's loudness (shared/audio-levels.ts), or null: older
+   *  recordings and recordings without a mic have none. */
+  levels: Uint8Array | null
+  /** Draw the waveform over the strip: while the editor is unmuted. */
+  showLevels: boolean
   durationMs: number
   currentMs: number
   startMs: number
@@ -100,7 +106,7 @@ function TimeBubble({ left, ms }: { left: string; ms: number }) {
 /** The filmstrip, two handles for the trim range, a playhead, and the area
  *  outside the selection dimmed. */
 function TrimTrack({
-  filmstrip, durationMs, currentMs, startMs, endMs, onChange, onSeek, onPreview, disabled, playing,
+  filmstrip, levels, showLevels, durationMs, currentMs, startMs, endMs, onChange, onSeek, onPreview, disabled, playing,
 }: TrackProps) {
   const trackRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<DragTarget | null>(null)
@@ -133,6 +139,14 @@ function TrimTrack({
     if (!filmstrip || trackWidth <= 0) { canvas.width = 0; canvas.height = 0; return }
     paintStrip(canvas, filmstrip, trackWidth, TRACK_HEIGHT_PX)
   }, [filmstrip, trackWidth])
+  // The waveform over the strip's bottom (2026-11-30): while unmuted, at
+  // every width like the strip; gone at once on mute (no animation).
+  const waveformRef = useRef<HTMLCanvasElement | null>(null)
+  useLayoutEffect(() => {
+    const canvas = waveformRef.current
+    if (!canvas) return
+    paintWaveform(canvas, showLevels ? levels : null, trackWidth, TRACK_HEIGHT_PX)
+  }, [levels, showLevels, trackWidth])
 
   // Not clamped to the track: the handles sit just outside it at the ends,
   // and applyDrag clamps every target anyway.
@@ -237,6 +251,13 @@ function TrimTrack({
         {/* Filmstrip: evenly spaced frames of the original recording */}
         <canvas
           ref={filmstripRef}
+          className={`absolute inset-0 w-full h-full pointer-events-none ${corners}`}
+          aria-hidden="true"
+        />
+        {/* The mic's waveform: over the frames, under the outside dims, the
+            purple frame and the playhead, so it fades with the frames. */}
+        <canvas
+          ref={waveformRef}
           className={`absolute inset-0 w-full h-full pointer-events-none ${corners}`}
           aria-hidden="true"
         />
