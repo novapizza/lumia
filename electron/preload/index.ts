@@ -174,6 +174,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   isAutoUpdateAvailable: () => ipcRenderer.invoke('update:available'),
+  getReleaseNotes: () => ipcRenderer.invoke('releaseNotes:get'),
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   showLogs: () => ipcRenderer.invoke('app:showLogs'),
   chooseCaptureFolder: () => ipcRenderer.invoke('settings:chooseCaptureFolder'),
