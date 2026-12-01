@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { RELEASES, type Release } from '../whats-new'
+import { mergeReleaseNotes } from '../../shared/release-notes'
 
 /* Dots that point at something new (2026-11-22):
    - Release notes: the installed version has release notes the user hasn't
@@ -32,6 +33,12 @@ interface State {
   update: PendingUpdate | null
   /** The last check found nothing newer. */
   latest: boolean
+  /** Release notes published since this build (main's releaseNotes:get),
+   *  null until they arrive or when there are none (2026-11-30). */
+  remote: Release[] | null
+  /** What Settings shows: the bundled notes with the remote ones laid
+   *  over them, nothing newer than the installed version. */
+  releases: Release[]
 }
 
 function readSeen(): string | null {
@@ -43,18 +50,32 @@ let state: State = {
   notesSeen: readSeen(),
   update: null,
   latest: false,
+  remote: null,
+  releases: RELEASES,
 }
 const listeners = new Set<() => void>()
 function set(patch: Partial<State>) {
   state = { ...state, ...patch }
+  // Dev keeps the bundled list as written (notes drafted for the next
+  // version stay visible while they're written); main sends no remote there.
+  if (('realVersion' in patch || 'remote' in patch) && !import.meta.env.DEV) {
+    state.releases = mergeReleaseNotes(RELEASES, state.remote, state.realVersion)
+  }
   listeners.forEach(f => f())
 }
 
 window.electronAPI?.getAppVersion?.().then(v => set({ realVersion: v })).catch(() => {})
+/** Ask main for the published notes again (at launch and when Settings
+ *  opens, 2026-11-30): a note reworded on master shows in a long-running
+ *  app too. Keyed on the version, so the new-notes dot never comes back. */
+export function refreshReleaseNotes() {
+  window.electronAPI?.getReleaseNotes?.().then(remote => { if (remote) set({ remote }) }).catch(() => {})
+}
+refreshReleaseNotes()
 
 function notesUnseen(s: State) {
   const v = s.realVersion
-  if (!v || !RELEASES.some(r => r.version === v)) return false
+  if (!v || !s.releases.some(r => r.version === v)) return false
   if (HOLD_NEW_NOTES) return true
   return s.notesSeen !== v
 }
@@ -81,7 +102,7 @@ function snapshot(): Badges {
   const updateDot = !!state.update && state.update.phase !== 'downloading'
   const value: Badges = {
     installedVersion: state.realVersion,
-    releases: RELEASES,
+    releases: state.releases,
     notesDot,
     update: state.update,
     updateDot,
