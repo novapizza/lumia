@@ -1,0 +1,62 @@
+name: Release notes
+
+# Publishes src/whats-new.ts as release-notes.json next to the update feed
+# on the release R2 bucket (2026-11-30). Apps from 3.0.3 fetch it once per
+# launch and lay it over their bundled notes (shared/release-notes.ts), so a
+# note changed on master reaches them within minutes, without a release.
+# Versions newer than an app's own never show there, so an entry merged
+# before its release is safe.
+#
+# - push: when the notes (or this pipeline) change on master. A release
+#   commit sets its entry's date in whats-new.ts, so it publishes too.
+# - workflow_dispatch: by hand.
+on:
+  push:
+    branches: [master]
+    paths:
+      - src/whats-new.ts
+      - shared/release-notes.ts
+      - scripts/export-release-notes.ts
+      - .github/workflows/release-notes.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Two quick merges: the later run's file wins.
+concurrency:
+  group: release-notes
+  cancel-in-progress: true
+
+jobs:
+  publish:
+    name: Publish release notes
+    runs-on: ubuntu-latest
+    # The R2_RELEASES_* secrets live in this environment (as for release.yml).
+    environment: Production
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      # Fails the job when an entry would be rejected by the app; nothing is
+      # uploaded then. No dependencies: no install step.
+      - name: Export release-notes.json
+        run: node --experimental-strip-types scripts/export-release-notes.ts release-notes.json
+
+      - name: Upload to R2
+        run: |
+          aws s3 cp release-notes.json "s3://${R2_RELEASES_BUCKET}/release-notes.json" \
+            --endpoint-url "https://${R2_RELEASES_ACCOUNT_ID}.r2.cloudflarestorage.com" \
+            --content-type application/json \
+            --cache-control "max-age=300"
+        env:
+          R2_RELEASES_ACCOUNT_ID: ${{ secrets.R2_RELEASES_ACCOUNT_ID }}
+          R2_RELEASES_BUCKET: ${{ secrets.R2_RELEASES_BUCKET }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_RELEASES_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_RELEASES_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto

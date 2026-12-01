@@ -294,6 +294,7 @@ declare global {
       downloadUpdate: () => Promise<{ ok: boolean; error?: string }>
       checkForUpdates: () => Promise<{ ok: boolean; error?: string }>
       isAutoUpdateAvailable: () => Promise<boolean>
+      getReleaseNotes: () => Promise<import('../shared/release-notes').Release[] | null>
       getAppVersion: () => Promise<string>
       showLogs: () => Promise<void>
       /** Settings › General › Save to: the folder dialog. null when cancelled.

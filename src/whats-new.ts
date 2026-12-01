@@ -22,21 +22,11 @@
  *    editor, Share dialog and Wallpapers" is three points).
  *  Written 2026-11-22 for 2.0.0 to 2.6.5 from the GitHub PRs and issues,
  *  the commits between the release tags and the release commit bodies. */
-export interface ReleaseNote {
-  /** Its icon: a new feature (default, sparkle), an improvement to
-   *  something that was there (wand), a bug fix (bug), or
-   *  maintenance with no visible change (wrench). */
-  kind?: 'improve' | 'fix' | 'internal'
-  title: string
-  text?: string
-  points?: string[]
-}
-
-export interface Release {
-  version: string
-  date: string // YYYY-MM-DD
-  notes: ReleaseNote[]
-}
+// The types live in shared/release-notes.ts (2026-11-30: main and CI check
+// remote notes against them). Type-only, so node --experimental-strip-types
+// can still import this file (scripts/export-release-notes.ts).
+import type { Release, ReleaseNote } from '../shared/release-notes'
+export type { Release, ReleaseNote }
 
 export const RELEASES: Release[] = [
   {
@@ -52,7 +42,7 @@ export const RELEASES: Release[] = [
         title: 'Fixed',
         points: [
           'The chosen Google Drive folder shows its name, not its id',
-          'Disconnecting Google Drive shows that it is working',
+          'Disconnecting Google Drive shows that it is working with a spinner',
         ],
       },
     ],
@@ -70,7 +60,7 @@ export const RELEASES: Release[] = [
         kind: 'fix',
         title: 'Fixed',
         points: [
-          'Region capture works again when the Dock is always shown',
+          'Region capture no longer ignores clicks and Esc on some Macs',
           'Uploads to Google Drive work again',
           'Disconnect in Settings › Uploads disconnects Google Drive again',
         ],
