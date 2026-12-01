@@ -85,6 +85,11 @@ export interface HistoryItem {
   // thumbnail (thumbnail.ts, src/lib/filmstrip.ts). Made by the recorder
   // since 2026-11-27; older rows get one in the background or when the
   // editor opens them. Always of the original file: a trim doesn't change it.
+  /** The mic's loudness, one byte per 50 ms (shared/audio-levels.ts),
+   *  under userData/thumbnails/; new recordings only (2026-11-30). */
+  levelsFile?: string
+  /** Whether the recording has a mic track; unset on older recordings. */
+  hasAudio?: boolean
   stripFile?: string
   // When thumbnailFile / stripFile were last written (ms): the version in
   // their address, so reading a row needs no file access (row-stamps.ts,
@@ -137,7 +142,7 @@ export interface HistoryItem {
   // Recording only: the applied trim, always cut from `filePath` (the
   // untouched original). `actualStartMs` is where the lossless cut really
   // begins — the keyframe at or before `startMs`.
-  trim?: { startMs: number; endMs: number; actualStartMs: number }
+  trim?: { startMs: number; endMs: number; actualStartMs: number; cuts?: { startMs: number; endMs: number }[] }
   // Recording only: length of the original file (`filePath`) in ms, read from
   // its Duration header. Set when the recording is saved; older rows get it
   // filled in the background the first time their day is read.

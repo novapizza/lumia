@@ -3,6 +3,7 @@ import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { mkdirSync, writeFileSync, unlinkSync, renameSync } from 'fs'
 import type { HistoryItem } from './types'
+import { LEVELS_MAX_BYTES } from '../shared/audio-levels'
 
 // History previews live as small JPEG files under userData/thumbnails/ and
 // reach the renderer as lumia-media:// URLs. They used to be inlined into
@@ -135,6 +136,14 @@ export function writeStripFromDataUrl(id: string, dataUrl: string | undefined): 
   // RIFF....WEBP
   if (bytes.length < 16 || bytes.toString('latin1', 0, 4) !== 'RIFF' || bytes.toString('latin1', 8, 12) !== 'WEBP') return undefined
   return commit(`${id}-strip.webp`, bytes)
+}
+
+/** Save the levels the recorder measured (shared/audio-levels.ts): one byte
+ *  per 50 ms. Returns the file name for `HistoryItem.levelsFile`, or
+ *  undefined when there are none, they aren't bytes or they're too many. */
+export function writeLevels(id: string, levels: unknown): string | undefined {
+  if (!(levels instanceof Uint8Array) || levels.length === 0 || levels.length > LEVELS_MAX_BYTES) return undefined
+  return commit(`${id}-levels.bin`, Buffer.from(levels))
 }
 
 /** The strip's address for the renderer, or undefined when the row has
