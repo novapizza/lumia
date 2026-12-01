@@ -24,6 +24,8 @@ Every screen, modal and page Jasper hasn't reviewed yet (inventory 2026-11-25). 
 
 ## Built, not tested
 
+- **Lumia's window pickable on macOS with Show Lumia window on** (2026-12-01): `window-at-point.swift` takes `self 1` / `self 0` (Lumia's windows in picks and the list), sent by `setMacPickIncludeSelf` at startup and when the setting changes. The helper's switch was checked from the command line (a PID left out with `self 0`, listed with `self 1`, `front` unchanged). Not seen in the app: with the setting on, a window capture and a window recording of Lumia's own window, on macOS; with it off, Lumia's window still can't be picked. Windows already picked it.
+
 - **Google Drive in the 3.0 release** (Jasper, 2026-11-30): three faults, only testable in a build with the four `MAIN_VITE_GDRIVE_*` values (the next release):
   - **Uploads failed** with `net::ERR_INVALID_ARGUMENT`: the resumable PUT went through `net.request` with a hand-set `Content-Length`, which Electron 42 refuses (tested in a bare Electron 42.4.1). Now `electron/put-file.ts`, Node's `fetch` with the file streamed (unit-tested, and run in Electron's main process). To check: upload an image and a recording to Drive.
   - **Disconnect never went through**: the button disarmed `onBlur`, and `App.tsx` takes focus off at pointerup, before the click; `onBlur` removed (`Settings.tsx`). To check: Disconnect, Confirm disconnect, the row shows Connect.
