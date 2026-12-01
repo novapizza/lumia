@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react'
 import { THUMBNAIL_WIDTH } from '../../lib/video-frame'
 import { RECORDING_FPS } from '../../../shared/recording'
 import { TileSampler, RecordedClock } from '../../lib/filmstrip'
+import { bandLevels, MIC_FFT_SIZE, MIC_SMOOTHING, MIC_READ_MS } from '../../../shared/mic-bands'
 import { LevelSampler, peakDb, LEVEL_SLOT_MS } from '../../../shared/audio-levels'
 import { drawTile, stripFromTiles, encodeStrip } from '../../lib/filmstrip-build'
 import {
@@ -108,6 +109,10 @@ export default function RecorderHost() {
   // small tile of the frame just drawn, every so often, so the strip is
   // there the moment the recording stops and the editor needn't decode it.
   const stripRef         = useRef<TileSampler<HTMLCanvasElement> | null>(null)
+  // The toolbar's live mic bars (2026-11-30, shared/mic-bands.ts): the mic's
+  // pitch bands every 50 ms while its track is on and the recording isn't
+  // paused, countdown included. Opened with the mic, closed in teardown.
+  const micBandsRef      = useRef<{ ctx: AudioContext; timer: ReturnType<typeof setInterval> } | null>(null)
   // The mic's loudness for the editor's waveform (2026-11-30): its peak
   // every 50 ms of recorded time, on the same clock (shared/audio-levels.ts).
   // Only with a mic track; the Mic off records silence, measured as such.
@@ -211,6 +216,7 @@ export default function RecorderHost() {
           if (track) {
             track.enabled = false
             outStream.addTrack(track)
+            startMicBands(micStream, track)
           }
         } catch {
           // No mic — continue without audio track at all.
@@ -397,6 +403,34 @@ export default function RecorderHost() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  /** Read the mic's bands for the toolbar every MIC_READ_MS. */
+  function startMicBands(mic: MediaStream, track: MediaStreamTrack) {
+    stopMicBands()
+    try {
+      const ctx = new AudioContext()
+      void ctx.resume().catch(() => {})
+      const analyser = ctx.createAnalyser()
+      analyser.fftSize = MIC_FFT_SIZE
+      analyser.smoothingTimeConstant = MIC_SMOOTHING
+      ctx.createMediaStreamSource(mic).connect(analyser)
+      const buf = new Float32Array(analyser.frequencyBinCount)
+      const timer = setInterval(() => {
+        if (!track.enabled || pausedRef.current) return
+        analyser.getFloatFrequencyData(buf)
+        window.electronAPI?.recorderLevels?.(bandLevels(buf, ctx.sampleRate, MIC_FFT_SIZE))
+      }, MIC_READ_MS)
+      micBandsRef.current = { ctx, timer }
+    } catch { /* no bars for this recording */ }
+  }
+
+  function stopMicBands() {
+    const b = micBandsRef.current
+    micBandsRef.current = null
+    if (!b) return
+    clearInterval(b.timer)
+    void b.ctx.close().catch(() => {})
+  }
+
   /** Stop measuring; the levels so far, or undefined when there were none. */
   function stopLevels(): Uint8Array | undefined {
     const l = levelsRef.current
@@ -409,6 +443,7 @@ export default function RecorderHost() {
   }
 
   function teardownStreams() {
+    stopMicBands()
     stopLevels()
     if (drawLoopRef.current) {
       drawLoopRef.current()

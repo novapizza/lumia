@@ -931,6 +931,12 @@ export function setupVideo() {
     // its current phase for phase-less updates.
     sendToToolbar('toolbar:state', { elapsedMs })
   })
+  // The live mic bars (2026-11-30, shared/mic-bands.ts): five band levels
+  // every 50 ms while the Mic is on, passed straight on to the toolbar.
+  ipcMain.on('recorder:levels', (_e, levels: unknown) => {
+    if (!Array.isArray(levels) || levels.length !== 5 || !levels.every(Number.isFinite)) return
+    sendToToolbar('toolbar:levels', levels)
+  })
   ipcMain.handle('recorder:state', (_e, state: string, payload?: unknown) => {
     sendToToolbar('toolbar:state', { phase: state as any, ...(payload as any || {}) })
   })

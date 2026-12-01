@@ -197,6 +197,7 @@ declare global {
       recorderReady: (ok: boolean, error?: string, micAvailable?: boolean) => Promise<void>
       recorderStateChange: (state: 'countdown' | 'recording' | 'paused' | 'stopping' | 'saving' | 'done' | 'error', payload?: unknown) => Promise<void>
       recorderTick: (elapsedMs: number) => Promise<void>
+      recorderLevels?: (levels: number[]) => void
       recorderSaveBegin: () => Promise<{ ok: boolean }>
       recorderSaveChunk: (chunk: ArrayBuffer) => Promise<{ ok: boolean }>
       /** `fps`: the rate the recorder ran at, saved on the row (`HistoryItem.fps`). */
@@ -226,6 +227,7 @@ declare global {
         annotationOn?: boolean
         error?: string
       }) => void) => void
+      onToolbarLevels?: (cb: (levels: number[]) => void) => void
 
       // Live annotation overlay (during recording)
       annotationGetState: () => Promise<{ tool: string; color: string; strokeWidth: number }>

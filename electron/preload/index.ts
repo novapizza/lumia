@@ -256,6 +256,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   recorderStateChange: (state: string, payload?: unknown) =>
     ipcRenderer.invoke('recorder:state', state, payload),
   recorderTick: (elapsedMs: number) => ipcRenderer.invoke('recorder:tick', elapsedMs),
+  // The live mic bars' five band levels, 20 times a second: no reply needed.
+  recorderLevels: (levels: number[]) => ipcRenderer.send('recorder:levels', levels),
   // Streamed save — the finished webm is forwarded to disk in bounded slices
   // (begin → chunk* → end) so a long recording never materializes one
   // contiguous ArrayBuffer or blows the structured-clone limit over IPC.
@@ -289,6 +291,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.send('toolbar:set-interactive', interactive),
   onToolbarState: (cb: (state: unknown) => void) =>
     ipcRenderer.on('toolbar:state', (_e, state) => cb(state as any)),
+  onToolbarLevels: (cb: (levels: number[]) => void) =>
+    ipcRenderer.on('toolbar:levels', (_e, levels: number[]) => cb(levels)),
 
   // Live annotation overlay (during recording)
   annotationGetState: () => ipcRenderer.invoke('annotation:get-state'),
