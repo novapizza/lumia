@@ -61,6 +61,14 @@ import { LEVELS_MAX_BYTES } from '../shared/audio-levels'
 import { recordingLengthMs } from '../src/utils/captureLabels'
 import { parseReleaseNotes, feedUrlFromAppUpdateYml, type Release } from '../shared/release-notes'
 
+// A dev build on macOS logs to ~/Library/Logs/lumia-dev/main.log: the log
+// folder there comes from the app's name, "lumia" for both, so `pnpm dev`
+// wrote into the installed app's main.log and the two runs' lines got mixed.
+// (Elsewhere the log sits in the profile folder, and dev-profile.ts already
+// gives dev its own.)
+if (!app.isPackaged && process.platform === 'darwin') {
+  log.transports.file.resolvePathFn = vars => join(`${vars.libraryDefaultDir}-dev`, vars.fileName ?? 'main.log')
+}
 log.transports.file.level = 'info'
 log.transports.console.level = 'info'
 autoUpdater.logger = log
