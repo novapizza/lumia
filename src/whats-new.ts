@@ -17,6 +17,9 @@
  *  - `text`: one short sentence after it, only when it says more than the
  *    title (not "Smaller recordings: Video files are smaller."); else
  *    leave it out.
+ *  - A setting is named by its path, so it reads as one (Jasper,
+ *    2026-12-01): "Settings › General › Show Lumia window", never the bare
+ *    title.
  *  - `points`: sub-bullets when there's more to say than one sentence;
  *    one change each, never two in one line ("easier to read in the
  *    editor, Share dialog and Wallpapers" is three points).
@@ -66,7 +69,7 @@ export const RELEASES: Release[] = [
       {
         kind: 'improve',
         title: 'Capture Lumia\'s own window on Mac',
-        text: 'With Show Lumia window on, window captures and recordings can pick it.',
+        text: 'With Settings › General › Show Lumia window on, window captures and recordings can pick it.',
       },
       {
         kind: 'improve',
