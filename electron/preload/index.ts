@@ -89,6 +89,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getFilmstrip: (id: string) => ipcRenderer.invoke('filmstrip:get', id),
   saveFilmstrip: (id: string, dataUrl: string, thumbnailDataUrl?: string) => ipcRenderer.invoke('filmstrip:save', id, dataUrl, thumbnailDataUrl),
   filmstripCanRun: () => ipcRenderer.invoke('filmstrip:canRun'),
+  getRecordingLevels: (id: string) => ipcRenderer.invoke('recording:levels', id),
   // A row's preview or strip failed to load in the window: main checks the
   // file and, if it's gone, clears it from the row so it's made again.
   reportFileGone: (id: string, kind: 'thumbnail' | 'strip') => ipcRenderer.invoke('history:fileGone', id, kind),
@@ -173,6 +174,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   checkForUpdates: () => ipcRenderer.invoke('update:check'),
   isAutoUpdateAvailable: () => ipcRenderer.invoke('update:available'),
+  getReleaseNotes: () => ipcRenderer.invoke('releaseNotes:get'),
   getAppVersion: () => ipcRenderer.invoke('app:version'),
   showLogs: () => ipcRenderer.invoke('app:showLogs'),
   chooseCaptureFolder: () => ipcRenderer.invoke('settings:chooseCaptureFolder'),
@@ -229,8 +231,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Video file actions (operate on saved recording files)
   videoSaveAs:   (filePath: string) => ipcRenderer.invoke('video:save-as', filePath),
   videoCopyFile: (filePath: string) => ipcRenderer.invoke('video:copy-file', filePath),
-  videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string) =>
-    ipcRenderer.invoke('video:trim', historyId, startMs, endMs, thumbnailDataUrl),
+  videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, cuts?: { startMs: number; endMs: number }[]) =>
+    ipcRenderer.invoke('video:trim', historyId, startMs, endMs, thumbnailDataUrl, cuts),
   videoClearTrim: (historyId: string, thumbnailDataUrl?: string) =>
     ipcRenderer.invoke('video:clear-trim', historyId, thumbnailDataUrl),
   videoUploadR2: (filePath: string) => ipcRenderer.invoke('video:upload-r2', filePath),
@@ -261,8 +263,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // contiguous ArrayBuffer or blows the structured-clone limit over IPC.
   recorderSaveBegin: () => ipcRenderer.invoke('recorder:save-begin'),
   recorderSaveChunk: (chunk: ArrayBuffer) => ipcRenderer.invoke('recorder:save-chunk', chunk),
-  recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string) =>
-    ipcRenderer.invoke('recorder:save-end', thumbnailDataUrl, durationMs, fps, stripDataUrl),
+  recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string, levels?: Uint8Array, hasAudio?: boolean) =>
+    ipcRenderer.invoke('recorder:save-end', thumbnailDataUrl, durationMs, fps, stripDataUrl, levels, hasAudio),
   onRecorderBegin: (cb: () => void) => ipcRenderer.on('recorder:begin', cb),
   onRecorderPause: (cb: () => void) => ipcRenderer.on('recorder:pause', cb),
   onRecorderResume: (cb: () => void) => ipcRenderer.on('recorder:resume', cb),

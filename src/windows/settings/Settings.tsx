@@ -11,7 +11,7 @@ import { Group, Row, Select, Toggle } from '../../components/SettingsRows'
 import { codeToKey, conflictOf, eventToBinding, keyActions, keycapsOf, labelOf, modifierName, overridesOf, resolveKeymap, selectModifier, defaultKeymap, type EditorKind } from '../../lib/editor-keys'
 import { clampAccent, clampBase, ACCENT_PRESETS, LIGHT_BASE_PRESETS, DARK_BASE_PRESETS, DEFAULTS } from '../../../shared/theme-colors'
 import { OPEN_LUMIA_WHEN, RECORD_COUNTDOWNS, type OpenLumiaWhen } from '../../../shared/capture-settings'
-import { useBadges, markNotesSeenSoon, downloadUpdate, installUpdate } from '../../lib/app-badges'
+import { useBadges, markNotesSeenSoon, downloadUpdate, installUpdate, refreshReleaseNotes } from '../../lib/app-badges'
 import { driveFolderLabel } from '../../lib/drive-folder-label'
 import { useTheme, useThemeMode } from '../../hooks/useTheme'
 import { Segmented } from '../../components/Segmented'
@@ -144,6 +144,8 @@ export default function Settings() {
   // update. The installed version and the release list come from there too
   // (2026-11-22).
   const badges = useBadges()
+  // Published notes may have changed since launch (app-badges).
+  useEffect(() => { refreshReleaseNotes() }, [])
   // Appearance shows only the base of the mode on screen (2026-11-22).
   const themeMode = useThemeMode()
   // Light / dark here while the app bar's button is hidden (2026-11-25).

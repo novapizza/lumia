@@ -47,8 +47,11 @@ export const IMAGE_KEY_ACTIONS: readonly KeyAction[] = [
 
 export const VIDEO_KEY_ACTIONS: readonly KeyAction[] = [
   { id: 'playPause', label: 'Play or pause', ...same('Space') },
+  { id: 'mute', label: 'Mute or unmute', ...same('M') },
   { id: 'trimStart', label: 'Set trim start', ...same('D') },
   { id: 'trimEnd', label: 'Set trim end', ...same('F') },
+  { id: 'addCut', label: 'Add a cut', ...same('X') },
+  { id: 'autoCut', label: 'Cut the silences', ...same('C') },
   { id: 'stepBack', label: 'Step back a frame', ...same('Left') },
   { id: 'stepForward', label: 'Step forward a frame', ...same('Right') },
   { id: 'stepBack10', label: 'Step back ten frames', ...same('Shift+Left') },

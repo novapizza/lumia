@@ -92,6 +92,7 @@ declare global {
       getFilmstrip: (id: string) => Promise<{ url: string } | null>
       saveFilmstrip: (id: string, dataUrl: string, thumbnailDataUrl?: string) => Promise<boolean>
       filmstripCanRun: () => Promise<boolean>
+      getRecordingLevels: (id: string) => Promise<Uint8Array | null>
       reportFileGone: (id: string, kind: 'thumbnail' | 'strip') => Promise<boolean>
       deleteHistoryItem: (id: string) => Promise<boolean>
       deleteHistoryItems: (ids: string[]) => Promise<number>
@@ -168,7 +169,7 @@ declare global {
       videoSaveAs:   (filePath: string) => Promise<{ canceled: boolean; savedPath?: string }>
       videoCopyFile: (filePath: string) => Promise<{ ok: boolean; fallback?: 'text'; error?: string }>
       /** Lossless trim of a history recording (original kept). Thumbnail is a small JPEG data URL of the new first frame. */
-      videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string) => Promise<{ ok: boolean; error?: string; item?: import('./types').HistoryItem | null }>
+      videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, cuts?: { startMs: number; endMs: number }[]) => Promise<{ ok: boolean; error?: string; item?: import('./types').HistoryItem | null }>
       /** Drop the trimmed copy and go back to the original recording. */
       videoClearTrim: (historyId: string, thumbnailDataUrl?: string) => Promise<{ ok: boolean; error?: string; item?: import('./types').HistoryItem | null }>
       videoUploadR2: (filePath: string) => Promise<import('./types').UploadResult>
@@ -200,7 +201,7 @@ declare global {
       recorderSaveBegin: () => Promise<{ ok: boolean }>
       recorderSaveChunk: (chunk: ArrayBuffer) => Promise<{ ok: boolean }>
       /** `fps`: the rate the recorder ran at, saved on the row (`HistoryItem.fps`). */
-      recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string) => Promise<{ filePath: string }>
+      recorderSaveEnd: (thumbnailDataUrl: string, durationMs: number, fps?: number, stripDataUrl?: string, levels?: Uint8Array, hasAudio?: boolean) => Promise<{ filePath: string }>
       onRecorderBegin: (cb: () => void) => void
       onRecorderPause: (cb: () => void) => void
       onRecorderResume: (cb: () => void) => void
@@ -296,6 +297,7 @@ declare global {
       downloadUpdate: () => Promise<{ ok: boolean; error?: string }>
       checkForUpdates: () => Promise<{ ok: boolean; error?: string }>
       isAutoUpdateAvailable: () => Promise<boolean>
+      getReleaseNotes: () => Promise<import('../shared/release-notes').Release[] | null>
       getAppVersion: () => Promise<string>
       showLogs: () => Promise<void>
       /** Settings › General › Save to: the folder dialog. null when cancelled.

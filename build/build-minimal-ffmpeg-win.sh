@@ -5,7 +5,8 @@
 # container remux that rebuilds Cues/Duration so MediaRecorder WebM becomes
 # seekable — see electron/ffmpeg-remux.ts). No encode/decode, so we strip every
 # encoder, decoder, filter, device, and all demuxers/muxers/protocols except
-# the matroska demuxer + webm muxer + file/pipe protocol, and the libraries the
+# the matroska and concat demuxers + webm muxer + file/pipe protocol (concat
+# joins the kept pieces of a cut, 2026-11-30), and the libraries the
 # ffmpeg CLI runs fine without (avdevice / swscale / swresample / postproc —
 # fftools guards every use behind CONFIG_*). Parsers: only what MediaRecorder
 # WebM carries (vp8 / vp9 / opus / vorbis — matroskadec asks for header parsing
@@ -76,7 +77,7 @@ echo "[ffmpeg-min] configuring (matroska demux + webm mux only)"
   --disable-devices \
   --disable-bsfs \
   --disable-parsers --enable-parser=vp8,vp9,opus,vorbis \
-  --disable-demuxers --enable-demuxer=matroska \
+  --disable-demuxers --enable-demuxer=matroska,concat \
   --disable-muxers --enable-muxer=webm,matroska \
   --disable-protocols --enable-protocol=file,pipe \
   --extra-ldflags=-static

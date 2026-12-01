@@ -3,6 +3,7 @@ import { THUMBNAIL_WIDTH } from '../../lib/video-frame'
 import { RECORDING_FPS } from '../../../shared/recording'
 import { TileSampler, RecordedClock } from '../../lib/filmstrip'
 import { bandLevels, MIC_FFT_SIZE, MIC_SMOOTHING, MIC_READ_MS } from '../../../shared/mic-bands'
+import { LevelSampler, peakDb, LEVEL_SLOT_MS } from '../../../shared/audio-levels'
 import { drawTile, stripFromTiles, encodeStrip } from '../../lib/filmstrip-build'
 import {
   WATERMARK_PT, WATERMARK_MARGIN_PT, WATERMARK_OPACITY, WATERMARK_MAX_W, WATERMARK_MAX_H, WATERMARK_MIN_PX, WATERMARK_INK_THRESHOLD,
@@ -35,8 +36,11 @@ const VIDEO_QUALITY_FACTOR = 0.08
 const VIDEO_BITRATE_CAP = 12_000_000
 const VIDEO_BITRATE_FLOOR = 2_000_000
 const AUDIO_BITRATE = 192_000
-/** Keyframe spacing requested from MediaRecorder — bounds trim snapping (see onBegin). */
-const KEYFRAME_INTERVAL_MS = 1000
+/** Keyframe spacing requested from MediaRecorder: bounds trim snapping (see
+ *  onBegin). 500 since 2026-12-01 (cuts: every kept piece starts on one;
+ *  1000 before; 250 made files ~62% bigger, 500 ~26%: design/VIDEO-EDITOR.md
+ *  › Measuring the keyframes). */
+const KEYFRAME_INTERVAL_MS = 500
 // Region/window crops smaller than this (long-side, physical px) get
 // uniformly upscaled to this baseline at draw time. Two reasons:
 //   1. Players viewing the recording at full-screen or in the editor pane
@@ -109,6 +113,17 @@ export default function RecorderHost() {
   // pitch bands every 50 ms while its track is on and the recording isn't
   // paused, countdown included. Opened with the mic, closed in teardown.
   const micBandsRef      = useRef<{ ctx: AudioContext; timer: ReturnType<typeof setInterval> } | null>(null)
+  // The mic's loudness for the editor's waveform (2026-11-30): its peak
+  // every 50 ms of recorded time, on the same clock (shared/audio-levels.ts).
+  // Only with a mic track; the Mic off records silence, measured as such.
+  const levelsRef        = useRef<{ sampler: LevelSampler; ctx: AudioContext; timer: ReturnType<typeof setInterval> } | null>(null)
+  // Whether this recording has a mic track, and whether the Mic was on at
+  // any point (Jasper, 2026-11-30): the track is added switched off so the
+  // Mic button acts at once, so a recording with the Mic never on still has
+  // a silent track. Saved as HistoryItem.hasAudio only when both are true;
+  // no levels are saved otherwise.
+  const hasAudioRef      = useRef(false)
+  const micEverOnRef     = useRef(false)
 
   useEffect(() => {
     let mounted = true
@@ -229,6 +244,29 @@ export default function RecorderHost() {
       try { sampler.add(ms, drawTile(canvas, canvas.width, canvas.height)) } catch { /* no tile for this frame */ }
     }
 
+    // The mic's level every 50 ms while the recorder runs, on its clock.
+    function startLevels() {
+      stopLevels()
+      const mic = micStreamRef.current
+      if (!mic || mic.getAudioTracks().length === 0) return
+      try {
+        const ctx = new AudioContext()
+        void ctx.resume().catch(() => {})
+        const analyser = ctx.createAnalyser()
+        analyser.fftSize = 4096
+        ctx.createMediaStreamSource(mic).connect(analyser)
+        const buf = new Float32Array(analyser.fftSize)
+        const sampler = new LevelSampler()
+        const timer = setInterval(() => {
+          const r = recorderRef.current
+          if (!r || r.state !== 'recording' || !clockRef.current.running) return
+          analyser.getFloatTimeDomainData(buf)
+          sampler.add(clockRef.current.at(Date.now()), peakDb(buf))
+        }, LEVEL_SLOT_MS)
+        levelsRef.current = { sampler, ctx, timer }
+      } catch { /* no waveform for this recording */ }
+    }
+
     // ── Listen for control signals from main ────────────────────────────
 
     const onBegin = () => {
@@ -277,6 +315,10 @@ export default function RecorderHost() {
 
       clockRef.current.start(Date.now())
       stripRef.current = new TileSampler<HTMLCanvasElement>()
+      hasAudioRef.current = hasAudio
+      // Turned on before the start (during the countdown) counts too.
+      micEverOnRef.current = !!micStreamRef.current?.getAudioTracks()[0]?.enabled
+      startLevels()
       if (tickTimerRef.current) clearInterval(tickTimerRef.current)
       // The toolbar timer only renders whole seconds, so only emit a tick when
       // the displayed second changes — a quarter of the IPC/re-render traffic
@@ -337,6 +379,7 @@ export default function RecorderHost() {
       if (!mic) return
       const track = mic.getAudioTracks()[0]
       if (track) track.enabled = enabled
+      if (track && enabled) micEverOnRef.current = true
     }
 
     window.electronAPI?.onRecorderBegin?.(onBegin)
@@ -388,8 +431,20 @@ export default function RecorderHost() {
     void b.ctx.close().catch(() => {})
   }
 
+  /** Stop measuring; the levels so far, or undefined when there were none. */
+  function stopLevels(): Uint8Array | undefined {
+    const l = levelsRef.current
+    levelsRef.current = null
+    if (!l) return undefined
+    clearInterval(l.timer)
+    void l.ctx.close().catch(() => {})
+    const bytes = l.sampler.bytes()
+    return bytes.length > 0 ? bytes : undefined
+  }
+
   function teardownStreams() {
     stopMicBands()
+    stopLevels()
     if (drawLoopRef.current) {
       drawLoopRef.current()
       drawLoopRef.current = null
@@ -410,6 +465,9 @@ export default function RecorderHost() {
     // the ref mustn't be read after that.
     const sampler = stripRef.current
     stripRef.current = null
+    const measured = stopLevels()
+    const hasAudio = hasAudioRef.current && micEverOnRef.current
+    const levels = hasAudio ? measured : undefined
     const blob = new Blob(chunks, { type: 'video/webm' })
     teardownStreams()
 
@@ -441,7 +499,7 @@ export default function RecorderHost() {
         const buf = await slice.arrayBuffer()
         await window.electronAPI?.recorderSaveChunk?.(buf)
       }
-      await window.electronAPI?.recorderSaveEnd?.(thumbnail, durationMs, TARGET_FPS, strip)
+      await window.electronAPI?.recorderSaveEnd?.(thumbnail, durationMs, TARGET_FPS, strip, levels, hasAudio)
     } catch (err: any) {
       window.electronAPI?.recorderStateChange?.('error', { error: err?.message ?? String(err) })
     }

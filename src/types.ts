@@ -113,6 +113,10 @@ export interface HistoryItem {
   // Recording only: the frame rate it was recorded at (absent on rows from
   // before 2026-11-27; see shared/recording.ts recordingFps).
   fps?: number
+  // Recording only: whether it has a mic track, and the mic's loudness file
+  // (shared/audio-levels.ts); both absent on rows from before 2026-11-30.
+  hasAudio?: boolean
+  levelsFile?: string
   // Screenshot only: pixel size of the file the card stands for (the edited
   // copy when there is one, else the original), read from its PNG header by
   // history:days / history:recent. Never persisted — set only on the IPC
@@ -128,6 +132,8 @@ export interface VideoTrim {
   startMs: number
   endMs: number
   actualStartMs: number
+  /** Stretches cut out between start and end (2026-11-30, shared/video-cuts.ts). */
+  cuts?: { startMs: number; endMs: number }[]
 }
 
 /** One sticker within a category. `path` is relative to the stickers base URL
