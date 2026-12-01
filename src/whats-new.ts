@@ -80,11 +80,6 @@ export const RELEASES: Release[] = [
           'Previews could show as broken on the first launch after an update',
         ],
       },
-      {
-        kind: 'internal',
-        title: 'Updated release notes without a new version',
-        text: 'Corrections to these notes reach Lumia without an update.',
-      },
     ],
   },
   {
