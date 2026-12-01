@@ -23,7 +23,7 @@ import {
   Scissors, Search, SearchX, Settings, Share2, SlidersHorizontal, Sparkle, Sparkles, Volume2, Square, SquareDashed, SquareFunction,
   SquarePen, Star, Sticker, Sun, SunMoon, ScrollText, Sunset, Tag, Trash2, TreePine, TrendingUp, Tv, Type, Undo2, User, Users, Video, Wrench,
   VideoOff, Wallpaper, WandSparkles, Waves, X, Zap, SquarePlay,
-  FileXCorner, PlayOff,
+  FileXCorner, PlayOff, ScissorsLineDashed, AudioWaveform,
 } from 'lucide-react'
 
 type SvgIcon = ComponentType<SVGProps<SVGSVGElement>>
@@ -154,6 +154,8 @@ const ICONS: Record<string, SvgIcon> = {
   edit: SquarePen, mode: Pencil, pencil: Pencil, colorize: Pipette, swap_horiz: ArrowLeftRight, draw: PenLine, save: Save,
   download: Download, downloading: Download, system_update: CircleArrowDown,
   content_copy: Copy, content_paste: ClipboardPaste, cut: Scissors,
+  // The trim bar's Add cut and Auto cut (2026-11-30).
+  add_cut: ScissorsLineDashed, auto_cut: AudioWaveform,
   share: Share2, link: Link, open_in_new: ExternalLink, launch: ExternalLink,
   undo: Undo2, redo: Redo2, refresh: RefreshCw, sync: RefreshCw, restart_alt: RotateCcw,
   progress_activity: LoaderCircle, search: Search, image_search: Search,
