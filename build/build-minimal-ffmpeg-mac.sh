@@ -57,7 +57,7 @@ if [ "$(uname -m)" != "$FF_ARCH" ]; then
   CROSS_FLAG="--enable-cross-compile"
 fi
 
-echo "[ffmpeg-min] configuring darwin-${TARGET_ARCH} (matroska demux + webm mux only)"
+echo "[ffmpeg-min] configuring darwin-${TARGET_ARCH} (matroska + concat demux, webm mux only)"
 ./configure \
   --cc="clang -arch ${FF_ARCH}" \
   --arch="${FF_ARCH}" \
@@ -85,7 +85,7 @@ echo "[ffmpeg-min] configuring darwin-${TARGET_ARCH} (matroska demux + webm mux 
   --disable-devices \
   --disable-bsfs \
   --disable-parsers --enable-parser=vp8,vp9,opus,vorbis \
-  --disable-demuxers --enable-demuxer=matroska \
+  --disable-demuxers --enable-demuxer=matroska,concat \
   --disable-muxers --enable-muxer=webm,matroska \
   --disable-protocols --enable-protocol=file,pipe
 

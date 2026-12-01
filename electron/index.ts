@@ -58,6 +58,7 @@ import log from 'electron-log'
 import { dockTrace } from './dock-trace'
 import { captureBarTop } from '../shared/capture-bar'
 import { LEVELS_MAX_BYTES } from '../shared/audio-levels'
+import { recordingLengthMs } from '../src/utils/captureLabels'
 import { parseReleaseNotes, feedUrlFromAppUpdateYml, type Release } from '../shared/release-notes'
 
 log.transports.file.level = 'info'
@@ -2289,7 +2290,7 @@ app.whenReady().then(async () => {
       trim: undefined,
       stripFile: undefined,
       ...(dropLevels ? { levelsFile: undefined } : {}),
-      ...(item.trim ? { durationMs: Math.max(0, item.trim.endMs - item.trim.actualStartMs) } : {}),
+      ...(item.trim ? { durationMs: recordingLengthMs(item) } : {}),
     })
     if (!updated) return { ok: false, error: 'History item not found' }
     const [forView] = await forRenderer([updated])

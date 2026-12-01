@@ -22,6 +22,11 @@ test('recordingLengthMs prefers the trimmed length', () => {
   assert.equal(recordingLengthMs({}), undefined)
 })
 
+test('recordingLengthMs takes the cuts out too', () => {
+  const trim = { startMs: 5_000, endMs: 20_000, actualStartMs: 4_000, cuts: [{ startMs: 8_000, endMs: 10_000 }, { startMs: 12_000, endMs: 13_000 }] }
+  assert.equal(recordingLengthMs({ durationMs: 60_000, trim }), 13_000)
+})
+
 test('formatDimensions shows width × height', () => {
   assert.equal(formatDimensions({ width: 1920, height: 1080 }), '1920×1080')
   assert.equal(formatDimensions({}), null)

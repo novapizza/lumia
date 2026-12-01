@@ -132,6 +132,8 @@ export interface VideoTrim {
   startMs: number
   endMs: number
   actualStartMs: number
+  /** Stretches cut out between start and end (2026-11-30, shared/video-cuts.ts). */
+  cuts?: { startMs: number; endMs: number }[]
 }
 
 /** One sticker within a category. `path` is relative to the stickers base URL

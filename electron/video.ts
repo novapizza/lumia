@@ -36,7 +36,8 @@ import { openAnnotation, closeAnnotation, destroyAnnotation, isAnnotationOpen, s
 import { forceWindowsExcludeFromCapture, focusOwnWindowForeground } from './native-input'
 import { getSinglePickTarget } from './window-list'
 import { getWatermarkMarks } from './watermark'
-import { remuxWebmInPlace, trimWebm, isTrimRunning, probeWebmDurationMs } from './ffmpeg-remux'
+import { remuxWebmInPlace, cutWebm, isTrimRunning, probeWebmDurationMs } from './ffmpeg-remux'
+import { normalizeEdit, keptPieces, type Cut } from '../shared/video-cuts'
 import { formatDuration } from '../src/utils/captureLabels'
 
 /** One `[record-trace]` line per recording start (2026-11-24): ms since the
@@ -1158,12 +1159,19 @@ export function setupVideoActions() {
   // so Share / Save-As / Copy / delete cleanup pick it up with no extra wiring.
   // Only ids + numbers + a small thumbnail cross IPC — never file contents.
 
-  ipcMain.handle('video:trim', async (_e, historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string) => {
+  // `cuts` (2026-11-30): stretches taken out between start and end; the kept
+  // pieces are cut one by one and joined (cutWebm), all lossless.
+  ipcMain.handle('video:trim', async (_e, historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, rawCuts?: unknown) => {
     if (typeof historyId !== 'string' || !Number.isFinite(startMs) || !Number.isFinite(endMs)) {
       return { ok: false, error: 'Invalid trim request' }
     }
-    startMs = Math.max(0, Math.round(startMs))
-    endMs = Math.round(endMs)
+    const cutsIn: Cut[] = Array.isArray(rawCuts)
+      ? rawCuts.filter((c): c is Cut => !!c && Number.isFinite(c.startMs) && Number.isFinite(c.endMs)).slice(0, 500)
+      : []
+    const edit = normalizeEdit({ startMs: Math.max(0, startMs), endMs, cuts: cutsIn })
+    startMs = edit.startMs
+    endMs = edit.endMs
+    const cuts = edit.cuts
     if (endMs - startMs < MIN_TRIM_MS) return { ok: false, error: 'Selection is too short' }
     if (isTrimRunning()) return { ok: false, error: 'Another trim is already running' }
 
@@ -1185,7 +1193,9 @@ export function setupVideoActions() {
     try {
       const fsInfo = await statfs(dirname(original))
       const free = Number(fsInfo.bavail) * Number(fsInfo.bsize)
-      if (free < originalSize + DISK_HEADROOM_BYTES) return { ok: false, error: 'Not enough free disk space to trim' }
+      // With cuts the parts and the joined file are on disk together.
+      const need = (cuts.length ? 2 : 1) * originalSize + DISK_HEADROOM_BYTES
+      if (free < need) return { ok: false, error: 'Not enough free disk space to trim' }
     } catch { /* statfs unsupported here — let ffmpeg report a real failure */ }
 
     // Fresh name per trim: the previous trimmed file may still be held open
@@ -1195,19 +1205,17 @@ export function setupVideoActions() {
     const stem = basename(original, ext)
     const dst = join(dirname(original), `${stem}-trimmed-${Date.now().toString(36)}${ext}`)
 
-    const res = await trimWebm(original, dst, startMs, endMs)
+    const res = await cutWebm(original, dst, keptPieces(edit))
     if (!res.ok) return { ok: false, error: res.error ?? 'Trim failed' }
 
-    // Where the cut really starts: output length minus what was asked for is
-    // how far back the keyframe snap went.
-    const requested = endMs - startMs
-    const snapMs = res.outputDurationMs != null ? Math.max(0, res.outputDurationMs - requested) : 0
-    const actualStartMs = Math.max(0, startMs - snapMs)
+    // Where the clip really starts: the first piece's output length minus
+    // what was asked for is how far back the keyframe snap went.
+    const actualStartMs = Math.max(0, startMs - (res.firstSnapMs ?? 0))
 
     const fresh = store.get(historyId) ?? item
     const updated = store.update(historyId, {
       annotatedFilePath: dst,
-      trim: { startMs, endMs, actualStartMs },
+      trim: { startMs, endMs, actualStartMs, ...(cuts.length ? { cuts } : {}) },
       // Cached links point at the untrimmed file — drop them so the next
       // Share uploads the trimmed clip and returns a new link.
       uploads: [],
