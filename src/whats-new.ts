@@ -56,10 +56,7 @@ export const RELEASES: Release[] = [
       {
         kind: 'improve',
         title: 'Mute with M',
-        points: [
-          'The editor remembers whether you muted',
-          'Space or a click on the video plays and pauses',
-        ],
+        text: 'The editor remembers whether you muted.',
       },
       {
         kind: 'improve',
