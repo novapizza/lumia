@@ -30,6 +30,67 @@ export type { Release, ReleaseNote }
 
 export const RELEASES: Release[] = [
   {
+    version: '3.1.0',
+    date: '2026-12-01',
+    notes: [
+      {
+        title: 'Cut parts out of videos',
+        points: [
+          'Press X to cut at the playhead, then drag the cut\'s handles',
+          'Hold ⌘ (Ctrl on Windows) over a part to remove it',
+          'Playback skips the cuts, and Trim saves the video without them',
+        ],
+      },
+      {
+        title: 'Cut out the silences',
+        text: 'Press C or the button under Mute, then drag the red line to set what counts as silence.',
+      },
+      {
+        title: 'See the sound under the video',
+        text: 'The filmstrip shows the microphone\'s sound while a video is unmuted.',
+      },
+      {
+        title: 'See your microphone while recording',
+        text: 'The Mic button shows live bars while it\'s on.',
+      },
+      {
+        kind: 'improve',
+        title: 'Mute with M',
+        points: [
+          'The editor remembers whether you muted',
+          'Space or a click on the video plays and pauses',
+        ],
+      },
+      {
+        kind: 'improve',
+        title: 'Trim more precisely',
+        text: 'A trim or a cut lands within half a second of where you put it.',
+      },
+      {
+        kind: 'improve',
+        title: 'Capture Lumia\'s own window on Mac',
+        text: 'With Show Lumia window on, window captures and recordings can pick it.',
+      },
+      {
+        kind: 'improve',
+        title: 'Start captures faster',
+        text: 'The first capture after Lumia has been idle opens at once.',
+      },
+      {
+        kind: 'fix',
+        title: 'Fixed',
+        points: [
+          'Previews could show as broken on the first launch after an update',
+        ],
+      },
+      {
+        kind: 'internal',
+        title: 'Updated release notes without a new version',
+        text: 'Corrections to these notes reach Lumia without an update.',
+      },
+    ],
+  },
+  {
     version: '3.0.2',
     date: '2026-11-30',
     notes: [
