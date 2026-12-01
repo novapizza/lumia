@@ -138,10 +138,11 @@ function win32ToPickTarget(w: { hwnd: unknown } & PickRect): PickTarget | null {
 /** All pickable app windows, front-to-back. Empty when enumeration is
  *  unsupported (koffi failed to load, pre-"list" macOS helper, linux).
  *
- *  `includeSelf` ("Capture Lumia window too"): Win32 lets our own windows
- *  count as targets. macOS can't — the window-at-point helper excludes our
- *  PID at spawn — so Lumia stays unpickable there (region/screen captures
- *  still include it via the freeze's desktopCapturer fallback). */
+ *  `includeSelf` (Settings › General › Show Lumia window): our own windows
+ *  count as targets. Win32 reads it here; on macOS the window-at-point
+ *  helper follows the setting itself (`self 1`, `setMacPickIncludeSelf`,
+ *  2026-12-01; before, it left Lumia out at spawn, so it couldn't be
+ *  picked there). */
 export async function listPickTargets(includeSelf = false): Promise<PickTarget[]> {
   if (process.platform === 'win32') {
     return listTopLevelWindowsPhysical(includeSelf)

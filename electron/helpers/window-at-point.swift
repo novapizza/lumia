@@ -56,6 +56,11 @@ let ownPid = Int(ProcessInfo.processInfo.processIdentifier)
 let excludePid: Int = CommandLine.arguments.count >= 2
     ? (Int(CommandLine.arguments[1]) ?? -1)
     : -1
+// Lumia's own windows (excludePid) are left out unless `self 1` turned them
+// on: Settings › General › Show Lumia window, so window captures and
+// recordings can pick Lumia's window (2026-12-01; they were left out at spawn
+// before, so macOS could never pick it). `front` always leaves them out.
+var includeExcluded = false
 
 setbuf(stdout, nil)
 
@@ -67,14 +72,15 @@ setbuf(stdout, nil)
 let menuBarLayer = 24
 let statusItemLayer = 25
 
-/// The bounds and layer of a visible, non-Lumia window up to the menu bar's
-/// layer; nil otherwise.
-func visibleWindow(_ w: [String: Any]) -> (bounds: CGRect, layer: Int)? {
+/// The bounds and layer of a visible window up to the menu bar's layer;
+/// nil otherwise. Lumia's windows only with `allowExcluded` (the `self`
+/// switch); this helper's own never.
+func visibleWindow(_ w: [String: Any], allowExcluded: Bool = false) -> (bounds: CGRect, layer: Int)? {
     guard let layer = w[kCGWindowLayer as String] as? Int,
           layer >= 0, layer <= statusItemLayer else { return nil }
     if let pid = w[kCGWindowOwnerPID as String] as? Int {
         if pid == ownPid { return nil }
-        if excludePid >= 0 && pid == excludePid { return nil }
+        if excludePid >= 0 && pid == excludePid && !allowExcluded { return nil }
     }
     if let alpha = w[kCGWindowAlpha as String] as? Double, alpha <= 0.01 { return nil }
     guard let boundsDict = w[kCGWindowBounds as String] as? NSDictionary,
@@ -150,6 +156,12 @@ while let line = readLine(strippingNewline: true) {
         continue
     }
 
+    if line == "self 1" || line == "self 0" {
+        includeExcluded = line == "self 1"
+        print("ok")
+        continue
+    }
+
     if line == "front" {
         let info = CGWindowListCopyWindowInfo(opts, kCGNullWindowID) as? [[String: Any]] ?? []
         var bundle = ""
@@ -175,7 +187,7 @@ while let line = readLine(strippingNewline: true) {
         var wins: [[String: Any]] = []
         var front: [CGRect] = []
         for w in info {
-            guard let (b, layer) = visibleWindow(w) else { continue }
+            guard let (b, layer) = visibleWindow(w, allowExcluded: includeExcluded) else { continue }
             if pickable(layer) && !covered(b, by: front) {
                 var o = rectJson(b, w)
                 o["app"] = (w[kCGWindowOwnerName as String] as? String) ?? ""
@@ -210,7 +222,7 @@ while let line = readLine(strippingNewline: true) {
     // CGWindowListCopyWindowInfo returns front-to-back z-order; first hit
     // wins. The menu bar answers null: nothing behind it can be picked.
     for w in info {
-        guard let (bounds, layer) = visibleWindow(w) else { continue }
+        guard let (bounds, layer) = visibleWindow(w, allowExcluded: includeExcluded) else { continue }
         if !bounds.contains(pt) { continue }
         if !pickable(layer) { break }
 

@@ -10,7 +10,7 @@ import { Readable } from 'stream'
 import { setupCapture, getFrozenBgrForDisplay, prewarmDesktopCapturer, clearFrozenCache, refreezeAfterMissionControl } from './capture'
 import { prewarmNativeCapture } from './native-screen'
 import { traceMark, traceExpect, traceSettle, traceFlush } from './capture-trace'
-import { prewarmMacWindowPick, frontMacAppBundle, missionControlWindows, listMacWindows, activateMacApp } from './mac-window-pick'
+import { prewarmMacWindowPick, frontMacAppBundle, missionControlWindows, listMacWindows, activateMacApp, setMacPickIncludeSelf } from './mac-window-pick'
 import { missionControlOpened } from './mission-control'
 import { macSnapAvailable } from './mac-screen-snap'
 import { setupMemoryLogging, labelWebContents, logMilestone } from './mem-metrics'
@@ -1526,6 +1526,7 @@ app.whenReady().then(async () => {
 
   // Same idea for the macOS window-at-point helper (window-pick hover +
   // window lists) — spawn it now instead of on the first pick hotkey.
+  setMacPickIncludeSelf(getSettings().captureSelfWindow === true)
   prewarmMacWindowPick()
 
   // Pre-warm the overlay pool: one hidden BrowserWindow per display, with
@@ -2600,6 +2601,7 @@ app.whenReady().then(async () => {
     setSetting(key, value as AppSettings[typeof key])
     if (key === 'launchAtStartup') applyLaunchAtStartup(value as boolean)
     if (key === 'historyRetentionDays') runHistoryPrune()
+    if (key === 'captureSelfWindow') setMacPickIncludeSelf(value === true)
     if (key === 'saveEditHistory' && value === false) return historyStore.editHistory.clear()
     if (key === 'autoUpdateWhenHidden') applyAutoUpdateSetting()
     if (key === 'themeAccent' || key === 'themeLightBase' || key === 'themeDarkBase') {

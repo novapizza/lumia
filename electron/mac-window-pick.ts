@@ -46,6 +46,33 @@ let lineQueue: LineHandler[] = []
 let pendingRequest: { x: number; y: number; resolve: (rect: WindowRect | null) => void } | null = null
 let busy = false
 
+// Lumia's own windows in picks and the list (Settings › General › Show Lumia
+// window, 2026-12-01): the helper leaves them out until `self 1`. `wantSelf`
+// is the setting, `helperSelf` what the running helper was told (a new
+// helper starts without).
+let wantSelf = false
+let helperSelf = false
+
+/** Follow Show Lumia window: Lumia's windows can be picked for window
+ *  captures and recordings while it's on. */
+export function setMacPickIncludeSelf(on: boolean): void {
+  wantSelf = on
+  syncSelf()
+}
+
+/** Tell the running helper, queued in order with the queries (its reply is
+ *  `ok`). */
+function syncSelf(): void {
+  if (!proc || helperSelf === wantSelf) return
+  lineQueue.push(() => { /* ok */ })
+  try {
+    proc.stdin.write(`self ${wantSelf ? 1 : 0}\n`)
+    helperSelf = wantSelf
+  } catch {
+    lineQueue.pop()
+  }
+}
+
 function getBinaryPath(): string | null {
   // Dev: <project>/electron/helpers/window-at-point (resolved relative to out/main)
   const devPath = resolve(__dirname, '..', '..', 'electron', 'helpers', 'window-at-point')
@@ -81,6 +108,8 @@ function startHelper(): boolean {
     const handler = lineQueue.shift()
     if (handler) handler(line)
   })
+  helperSelf = false
+  syncSelf()
 
   proc.stderr.on('data', chunk => {
     console.warn('[mac-window-pick] stderr:', chunk.toString().trim())
