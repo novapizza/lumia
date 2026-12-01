@@ -44,6 +44,9 @@ type EditorState = {
   trim?: VideoTrim
   /** Recording only: the rate it was recorded at (the history row's `fps`). */
   fps?: number
+  /** Recording only: whether it has a mic track (the row's `hasAudio`; unset
+   *  on recordings from before 2026-11-30). */
+  hasAudio?: boolean
   name?: string
   source?: string
   historyId?: string
@@ -137,6 +140,11 @@ export default function Editor() {
   // screen a step can still land on the same picture; the playhead readout
   // moves either way.
   const [videoFps, setVideoFps]           = useState<number | undefined>(initialState.fps)
+  // Whether the row says the recording has a mic track (2026-11-30; unset on
+  // older rows, which keep the playback check below).
+  const [rowHasAudio, setRowHasAudio]     = useState<boolean | undefined>(initialState.hasAudio)
+  // The mic's loudness for the trim bar's waveform (new recordings only).
+  const [levels, setLevels]               = useState<Uint8Array | null>(null)
   const frameMs = 1000 / recordingFps(videoFps)
   const [historyId, setHistoryId]         = useState<string | undefined>(initialState.historyId)
   const [initialAnnotations, setInitialAnnotations] = useState<AnnotationObject[] | undefined>(initialState.annotations)
@@ -303,6 +311,14 @@ export default function Editor() {
   // The trim bar's filmstrip, asked for as the editor opens so it's there
   // when the bar first draws.
   const filmstrip = useFilmstrip(isVideo ? historyId : undefined, videoSrc || undefined, durationMs)
+  // The waveform's levels, once per opened recording (none for older ones).
+  useEffect(() => {
+    setLevels(null)
+    if (!isVideo || !historyId) return
+    let live = true
+    window.electronAPI?.getRecordingLevels?.(historyId).then(l => { if (live) setLevels(l ?? null) }).catch(() => {})
+    return () => { live = false }
+  }, [isVideo, historyId])
   const [currentMs, setCurrentMs] = useState(0)
   const [sel, setSel] = useState<{ start: number; end: number }>({ start: 0, end: 0 })
   const [trimBusy, setTrimBusy] = useState(false)
@@ -480,8 +496,10 @@ export default function Editor() {
     const v = videoRef.current
     const same = !!v && v.currentSrc === videoSrc
     setPlaying(same ? !v.paused : false)
-    setHasAudio(same && ((v as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount ?? 0) > 0)
-  }, [videoSrc])
+    // The row's word when it has one (a new recording); else Chromium's
+    // count of decoded audio bytes, which only grows once the video plays.
+    setHasAudio(rowHasAudio ?? (same && ((v as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount ?? 0) > 0))
+  }, [videoSrc, rowHasAudio])
   const togglePlay = useCallback(() => {
     const v = videoRef.current
     if (!v) return
@@ -496,7 +514,7 @@ export default function Editor() {
   const checkAudio = (v: HTMLVideoElement) => {
     // Chromium's count of decoded audio bytes: above 0 once a track plays.
     const bytes = (v as HTMLVideoElement & { webkitAudioDecodedByteCount?: number }).webkitAudioDecodedByteCount
-    if (!hasAudio && typeof bytes === 'number' && bytes > 0) setHasAudio(true)
+    if (!hasAudio && rowHasAudio === undefined && typeof bytes === 'number' && bytes > 0) setHasAudio(true)
   }
   // When the selection changes (seeded from an applied trim, D / F, a handle
   // drag), pull a playhead left outside it onto the nearest edge.
@@ -564,6 +582,7 @@ export default function Editor() {
       setTrimmedPath(state.trimmedFilePath)
       setAppliedTrim(state.trim)
       setVideoFps(state.fps)
+      setRowHasAudio(state.hasAudio)
       setImageDataUrl('')
       canvasRef.current?.clear()
     } else if (state.dataUrl) {
@@ -1588,6 +1607,8 @@ export default function Editor() {
       {isVideo && historyId && durationMs > 0 && (
         <VideoTrimBar
           filmstrip={filmstrip}
+          levels={levels}
+          showLevels={!muted && hasAudio}
           durationMs={durationMs}
           currentMs={currentMs}
           startMs={sel.start}
