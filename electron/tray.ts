@@ -4,6 +4,7 @@ import { join } from 'path'
 import { getMainWindow, markQuitting, isDockIconHidden } from './index'
 import { listMacWindows } from './mac-window-pick'
 import { dispatchLastCapture } from './capture'
+import { runFromNative } from './native-wake'
 import { getHotkeys, runCaptureAction } from './hotkeys'
 import { getSettings } from './settings'
 import { isRecordingActive, requestStop as requestVideoStop } from './video'
@@ -130,7 +131,8 @@ function buildMenu() {
       ? { label: 'Stop recording', click: () => requestVideoStop() }
       : {
           label: lastIsVideo ? 'New recording' : 'New capture',
-          click: () => { dispatchLastCapture().catch(err => console.error('[tray] capture failed', err)) }
+          // A native callback: woken like a hotkey (native-wake.ts).
+          click: () => runFromNative(() => { dispatchLastCapture().catch(err => console.error('[tray] capture failed', err)) })
         },
   ]
   let stopShown = recording && lastIsVideo

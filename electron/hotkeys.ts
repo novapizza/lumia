@@ -5,6 +5,8 @@ import { getOverlayWindow, markQuitting } from './index'
 import { startVideoCapture, requestStop as requestVideoStop, isRecordingActive } from './video'
 import { setSetting, getSettings } from './settings'
 import { launchScrollCapture } from './scroll-capture'
+import { runFromNative } from './native-wake'
+import { traceHotkey, traceHotkeyEnd } from './capture-trace'
 import type { LastImageMode, LastVideoMode } from './settings'
 
 export interface HotkeyConfig {
@@ -113,10 +115,13 @@ const withLock = (fn: () => Promise<void>) => async () => {
   if (isCapturing) return
   if (getOverlayWindow()) return
   isCapturing = true
+  // [capture-trace] counts from here, so the work before the capture
+  // function (saving the last-used mode) shows as `start` (2026-12-01).
+  traceHotkey()
   // The capture paths restore the window and show their own message when
   // they fail; this only keeps a stray rejection out of the log as
   // "unhandled" (a global shortcut's handler has no caller to catch it).
-  try { await fn() } catch (err) { console.error('[hotkeys] capture failed', err) } finally { isCapturing = false }
+  try { await fn() } catch (err) { console.error('[hotkeys] capture failed', err) } finally { isCapturing = false; traceHotkeyEnd() }
 }
 
 // Persist what the user just triggered so New capture / New recording (the
@@ -153,7 +158,9 @@ const handlers: Record<string, () => void> = {
 /** Runs a capture action by its hotkey id (`RectangleRegion`,
  *  `ScreenRecorderScreen`…), as its hotkey would. */
 export function runCaptureAction(action: string): void {
-  handlers[action]?.()
+  // From the tray menu, a native callback like a hotkey (native-wake.ts).
+  const handler = handlers[action]
+  if (handler) runFromNative(handler)
 }
 
 export function setupHotkeys() {
@@ -167,7 +174,9 @@ export function setupHotkeys() {
       // register() returns false (without throwing) when another app already
       // owns the accelerator — distinct from the catch below, which fires only
       // on an invalid/unparseable accelerator string.
-      const ok = globalShortcut.register(shortcut, handler)
+      // Through runFromNative: without it the rest of the handler waited
+      // 0.5 to 4 s for some other event when Lumia was idle (native-wake.ts).
+      const ok = globalShortcut.register(shortcut, () => runFromNative(handler))
       if (!ok) console.warn(`Hotkey ${shortcut} for ${action} not registered (already in use by another app?)`)
     } catch {
       console.warn(`Failed to register hotkey ${shortcut} for ${action}`)
@@ -181,7 +190,8 @@ export function setupHotkeys() {
   // disabled via registry — that side of the toggle lives in
   // printscreen-key.ts and is invoked from the IPC handler / boot path.
   if (getSettings().printScreenAsCapture) {
-    const handler = withLock(async () => { await dispatchLastCapture() })
+    const lastCapture = withLock(async () => { await dispatchLastCapture() })
+    const handler = () => runFromNative(lastCapture)
     try { globalShortcut.register('PrintScreen', handler) }
     catch { console.warn('Failed to register PrintScreen as New Capture') }
     // macOS keyboard driver maps HID PrintScreen (usage 0x46) on external PC

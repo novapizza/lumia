@@ -24,6 +24,8 @@ Every screen, modal and page Jasper hasn't reviewed yet (inventory 2026-11-25). 
 
 ## Built, not tested
 
+- **Slow first capture after idle** (a dev's finding on Windows, 2026-12-01): a hotkey pressed while Lumia was quiet showed its overlay 0.5 to 4 s late, the capture code waiting to be run after its first `await` (a native callback's continuations wait for the next Node event). Fix: `runFromNative` (`electron/native-wake.ts`) on every hotkey and tray action. Confirmed on Windows by the dev with the window in the tray (`hide` +0 ms, 162 to 220 ms in all). Left: Windows with the main window open (the `win.hide()` path); macOS, where the logs since 2026-11-22 show no stall with the window hidden (`hide` 1 to 13 ms after hours idle) but five unexplained slow `hide` marks (54 to 950 ms, 2026-11-29 / 30). Not measured: other native callbacks (notification clicks, the tray icon's Open Lumia, `second-instance`, `screen` / `powerMonitor` events).
+
 - **Google Drive in the 3.0 release** (Jasper, 2026-11-30): three faults, only testable in a build with the four `MAIN_VITE_GDRIVE_*` values (the next release):
   - **Uploads failed** with `net::ERR_INVALID_ARGUMENT`: the resumable PUT went through `net.request` with a hand-set `Content-Length`, which Electron 42 refuses (tested in a bare Electron 42.4.1). Now `electron/put-file.ts`, Node's `fetch` with the file streamed (unit-tested, and run in Electron's main process). To check: upload an image and a recording to Drive.
   - **Disconnect never went through**: the button disarmed `onBlur`, and `App.tsx` takes focus off at pointerup, before the click; `onBlur` removed (`Settings.tsx`). To check: Disconnect, Confirm disconnect, the row shows Connect.
