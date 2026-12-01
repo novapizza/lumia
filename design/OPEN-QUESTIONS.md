@@ -24,6 +24,8 @@ Every screen, modal and page Jasper hasn't reviewed yet (inventory 2026-11-25). 
 
 ## Built, not tested
 
+- **Video cuts** (2026-11-30 / 12-01, `shared/video-cuts.ts`, `cutWebm`): stretches cut out of a recording by hand (X, the ⌘ trash over a kept part) or by sound (C / the Auto cut button: the clip's own threshold, a red line over the waveform to drag), joined losslessly with ffmpeg's `concat` demuxer (added to both minimal builds, so CI rebuilds the cached ffmpeg). Tried and tuned by Jasper in the dev app on macOS. Keyframes every 0.5 s (estimated +26% file size; 0.25 s was +62%, VIDEO-EDITOR.md › Measuring the keyframes). Left: a packaged build (the minimal ffmpeg's concat), Windows, and the real 30 s size check (the numbers are estimated from one recording).
+
 - **Google Drive in the 3.0 release** (Jasper, 2026-11-30): three faults, only testable in a build with the four `MAIN_VITE_GDRIVE_*` values (the next release):
   - **Uploads failed** with `net::ERR_INVALID_ARGUMENT`: the resumable PUT went through `net.request` with a hand-set `Content-Length`, which Electron 42 refuses (tested in a bare Electron 42.4.1). Now `electron/put-file.ts`, Node's `fetch` with the file streamed (unit-tested, and run in Electron's main process). To check: upload an image and a recording to Drive.
   - **Disconnect never went through**: the button disarmed `onBlur`, and `App.tsx` takes focus off at pointerup, before the click; `onBlur` removed (`Settings.tsx`). To check: Disconnect, Confirm disconnect, the row shows Connect.
@@ -69,7 +71,7 @@ Every screen, modal and page Jasper hasn't reviewed yet (inventory 2026-11-25). 
 - **Files added to the save folder from outside Lumia** (Jasper, 2026-11-27): show them in the Dashboard too (any image or video put there in Finder, not only Lumia-named ones), on a folder switch and while watching the folder. Today `scanForNewFiles` (`folder-history.ts`) only adds `capture-…` / `recording-…` files. Part of it: files dragged in from an earlier save folder in Finder (after "Keep there"): when the watcher sees a new file, look its fingerprint up in the earlier folders' histories (`fileKey`, `file-relink.ts`) and move that row into the current history, so it keeps its uploads, edits and trim. (Checked 2026-11-27: the first move took only files with a history row, 45 into ~/Pictures/Test Lumia; the 50 other files and 31 Lumia files without a row stayed in ~/Pictures/Lumia.)
 - **Show clicks and keypresses in recordings** (Jasper, 2026-11-27): draw a mark where the mouse clicks and show the keys pressed, as options for recordings (a hidden cursor was offered and declined).
 
-- **Video trim**: keyframes every 0.25s (measure the size first) and an exact cut via WebCodecs (VIDEO-EDITOR.md › Todo).
+- **Exact video cut**: a cut lands on a keyframe (every 0.5 s since 2026-12-01); frame-exact needs a WebCodecs re-encode of each piece's start (VIDEO-EDITOR.md › Todo).
 - **Renaming files**: after the design pass, in the review of how capturing and saving work. The list view's name column then sizes from the longest name.
 - **Custom theme follow-ups** (5 small ones, `.superpowers/sdd/CUSTOM-THEMES-PLAN/progress.md`):
   - the status-colour contrast test checks one hue only;

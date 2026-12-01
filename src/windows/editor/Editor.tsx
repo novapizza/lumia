@@ -7,7 +7,7 @@ import AnnotationCanvas, {
   Tool,
 } from '../../components/AnnotationCanvas/Canvas'
 import AnnotationToolBar from '../../components/AnnotationCanvas/ToolBar'
-import { defaultKeymap, matchesBinding, resolveKeymap, type Keymap } from '../../lib/editor-keys'
+import { defaultKeymap, matchesBinding, resolveKeymap, bindingText, type Keymap } from '../../lib/editor-keys'
 import type { WorkflowTemplate, HistoryItem, AnnotationObject, VideoTrim } from '../../types'
 import type { DrawObject, SelectionInfo } from '../../components/AnnotationCanvas/Canvas'
 import StickerPicker, { type PickedSticker, pushRecentSticker, STICKER_PANEL_W } from '../../components/StickerPicker'
@@ -18,6 +18,7 @@ import { HistoryPanel } from '../../components/RecentImages'
 import { describeStep, packHistory, unpackHistory, type StepObject } from '../../lib/edit-steps'
 import { getEditorView, setEditorView, type EditorView } from '../../lib/editor-view'
 import { recordingFps } from '../../../shared/recording'
+import { normalizeEdit, addCutAt, cutAt, cutAtOrEdge, snapOutOfCut, silentCuts, autoThresholdByte, type Cut, type VideoEdit } from '../../../shared/video-cuts'
 import { useLocalVideoUrl } from '../../hooks/useLocalVideoUrl'
 import { useFilmstrip } from '../../hooks/useFilmstrip'
 import VideoTrimBar, { MIN_TRIM_SELECTION_MS, useAutoHideControls, autoHideClass } from '../../components/VideoTrimBar'
@@ -98,6 +99,9 @@ function recentTimeLabel(ts: number): string {
 function minutesAgo(ts: number): number {
   return Math.floor(Date.now() / 60000) - Math.floor(ts / 60000)
 }
+
+/** The video editor's mute choice, kept for the next video (2026-12-01). */
+const MUTED_KEY = 'lumia:video-muted'
 
 export default function Editor() {
   const location = useLocation()
@@ -321,6 +325,19 @@ export default function Editor() {
   }, [isVideo, historyId])
   const [currentMs, setCurrentMs] = useState(0)
   const [sel, setSel] = useState<{ start: number; end: number }>({ start: 0, end: 0 })
+  // Stretches cut out of the selection, sorted (2026-11-30): pending like the
+  // selection until Trim, seeded from the applied trim.
+  const [cuts, setCuts] = useState<Cut[]>([])
+  // Auto cut mode (C, Jasper 2026-12-01): `base` is the edit when C turned it
+  // on, `byte` the silence threshold (the clip's own at first, then where
+  // the line over the waveform is dragged). While on, the silences at that
+  // threshold are cuts on top of `base`, updated live. C again, Trim, Reset
+  // or any edit by hand turns it off and keeps the cuts as they are.
+  const [autoCutMode, setAutoCutMode] = useState<{ base: VideoEdit; byte: number } | null>(null)
+  useEffect(() => { setAutoCutMode(null) }, [historyId])
+  // X's cut: the smallest the trim bar allows at its width (its handles).
+  const minCutMsRef = useRef(0)
+  const onMinCutMs = useCallback((ms: number) => { minCutMsRef.current = ms }, [])
   const [trimBusy, setTrimBusy] = useState(false)
   // A new video starts unknown (0) until its duration arrives. Read what the
   // element already knows instead of a flat 0: a hot reload in dev re-runs
@@ -339,14 +356,17 @@ export default function Editor() {
     setSel(appliedTrim
       ? { start: Math.min(appliedTrim.startMs, durationMs), end: Math.min(appliedTrim.endMs, durationMs) }
       : { start: 0, end: durationMs })
+    setCuts(appliedTrim?.cuts ?? [])
   }, [durationMs, appliedTrim])
   const onVideoDuration = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const d = e.currentTarget.duration
     if (Number.isFinite(d) && d > 0) setDurationMs(Math.round(d * 1000))
   }
-  const selIsFull = durationMs > 0 && sel.start <= 0 && sel.end >= durationMs
+  const selIsFull = durationMs > 0 && sel.start <= 0 && sel.end >= durationMs && cuts.length === 0
+  const cutsKey = (cs: Cut[] | undefined) => (cs ?? []).map(c => `${Math.round(c.startMs)}-${Math.round(c.endMs)}`).join(',')
   const trimDirty = durationMs > 0 && (appliedTrim
     ? Math.abs(sel.start - appliedTrim.startMs) > 1 || Math.abs(sel.end - Math.min(appliedTrim.endMs, durationMs)) > 1
+      || cutsKey(cuts) !== cutsKey(appliedTrim.cuts)
     : !selIsFull)
   // Keep the playhead inside the selection (applied or pending): playback
   // stops at the end, and a seek past either edge (e.g. the native scrubber)
@@ -365,6 +385,10 @@ export default function Editor() {
     // back behind the pointer on every landed seek (2026-11-27, measured:
     // 140 of 174 seeks in one drag, up to 47px).
     if (!seekBusyRef.current) setCurrentMs(ms)
+    // Playback jumps over the cuts (also checked every frame while playing,
+    // below; timeupdate alone comes only every ~250 ms).
+    const inCut = !v.paused ? cutAt(cuts, ms) : undefined
+    if (inCut) { v.currentTime = inCut.endMs / 1000; return }
     if (!selReady) return
     if (ms > sel.end + 1 || (!v.paused && ms >= sel.end)) {
       v.pause()
@@ -452,9 +476,28 @@ export default function Editor() {
   // play / pause and mute in the trim bar, a click on the video plays or
   // pauses. Mute shows once the recording turns out to have sound.
   const [playing, setPlaying] = useState(false)
-  // Starts muted (2026-11-23); Unmute turns the sound on.
-  const [muted, setMuted] = useState(true)
+  // Starts muted (2026-11-23); Unmute turns the sound on. The choice is
+  // remembered for the next video (Jasper, 2026-12-01; localStorage, a
+  // per-viewer convenience: muted when it can't be read).
+  const [muted, setMuted] = useState(() => {
+    try { return localStorage.getItem(MUTED_KEY) !== '0' } catch { return true }
+  })
   const [hasAudio, setHasAudio] = useState(false)
+  // While playing with cuts, check every frame and jump a cut at once.
+  useEffect(() => {
+    if (!playing || cuts.length === 0) return
+    let raf = 0
+    const tick = () => {
+      const v = videoRef.current
+      if (v && !v.paused && !previewingRef.current) {
+        const c = cutAt(cuts, v.currentTime * 1000)
+        if (c) v.currentTime = c.endMs / 1000
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [playing, cuts])
   // Remember the image's zoom and pan (debounced: pans fire per move).
   // The view waiting to be saved is written at once when the editor closes
   // or moves on to another image (2026-11-27: it was dropped then).
@@ -510,6 +553,7 @@ export default function Editor() {
     if (!v) return
     v.muted = !v.muted
     setMuted(v.muted)
+    try { localStorage.setItem(MUTED_KEY, v.muted ? '1' : '0') } catch { /* not remembered */ }
   }, [])
   const checkAudio = (v: HTMLVideoElement) => {
     // Chromium's count of decoded audio bytes: above 0 once a track plays.
@@ -518,13 +562,20 @@ export default function Editor() {
   }
   // When the selection changes (seeded from an applied trim, D / F, a handle
   // drag), pull a playhead left outside it onto the nearest edge.
+  // The same for a cut that now covers it (X, C, a cut handle): out to the
+  // cut's nearer edge (2026-11-30).
   useEffect(() => {
     const v = videoRef.current
-    if (!v || !selReady) return
+    if (!v) return
     const ms = previewingRef.current ? currentMsRef.current : v.currentTime * 1000
-    if (ms < sel.start - 1) seekVideo(sel.start)
-    else if (ms > sel.end + 1) seekVideo(sel.end)
-  }, [sel, selReady, seekVideo])
+    if (selReady && ms < sel.start - 1) seekVideo(sel.start)
+    else if (selReady && ms > sel.end + 1) seekVideo(sel.end)
+    else {
+      // 1 ms of slack at the cut's start, which is the kept piece's own end.
+      const c = cutAt(cuts, ms)
+      if (c && ms > c.startMs + 1) seekVideo(snapOutOfCut(cuts, ms))
+    }
+  }, [sel, cuts, selReady, seekVideo])
 
   const onVideoMeta = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     fixWebmDuration(e)
@@ -762,6 +813,7 @@ export default function Editor() {
   // and main rejects overlapping requests).
   const applyTrim = useCallback(async () => {
     if (!historyId || trimBusy || durationMs <= 0) return
+    setAutoCutMode(null)
     if (sel.end - sel.start < MIN_TRIM_SELECTION_MS) return
     // Selecting the whole clip again is the same as removing the trim.
     if (selIsFull && !appliedTrim) return
@@ -771,7 +823,7 @@ export default function Editor() {
       const thumb = await grabVideoFrame(videoSrc, { ms: selIsFull ? 0 : sel.start })
       const res = selIsFull
         ? await window.electronAPI?.videoClearTrim(historyId, thumb)
-        : await window.electronAPI?.videoTrim(historyId, sel.start, sel.end, thumb)
+        : await window.electronAPI?.videoTrim(historyId, sel.start, sel.end, thumb, cuts)
       if (!res?.ok) { toastError(selIsFull ? "Couldn't remove trim" : "Couldn't trim", res?.error); return }
       const trimmedFile = res.item?.annotatedFilePath
       setTrimmedPath(trimmedFile)
@@ -793,16 +845,18 @@ export default function Editor() {
     } finally {
       setTrimBusy(false)
     }
-  }, [historyId, trimBusy, durationMs, sel, selIsFull, appliedTrim, videoSrc, seekVideo])
+  }, [historyId, trimBusy, durationMs, sel, cuts, selIsFull, appliedTrim, videoSrc, seekVideo])
 
   const resetTrim = useCallback(async () => {
     if (!historyId || trimBusy) return
+    setAutoCutMode(null)
     // Unapplied selection change: just snap the handles back. Only a Reset
     // with nothing pending removes the applied trim.
     if (trimDirty) {
       setSel(appliedTrim
         ? { start: appliedTrim.startMs, end: Math.min(appliedTrim.endMs, durationMs) }
         : { start: 0, end: durationMs })
+      setCuts(appliedTrim?.cuts ?? [])
       return
     }
     if (!appliedTrim) return
@@ -822,6 +876,43 @@ export default function Editor() {
     }
   }, [historyId, trimBusy, trimDirty, appliedTrim, durationMs, videoSrc])
 
+  // Cuts (2026-11-30), keys only (their buttons were dropped the same day):
+  // X makes the smallest cut from the playhead (or, within 0.5 s of a
+  // handle, moves that handle there: addCutAt), or, with the playhead in a cut or on its
+  // edge, that cut goes (the only way to take one back; no × on the strip); C cuts the
+  // silent stretches.
+  const setEdit = useCallback((e: { startMs: number; endMs: number; cuts: Cut[] }) => {
+    setSel({ start: e.startMs, end: e.endMs })
+    setCuts(e.cuts)
+  }, [])
+  const addCut = useCallback(() => {
+    setAutoCutMode(null)
+    const ms = Math.round(currentMsRef.current)
+    // In a cut or on its edge (a click in a cut lands there): that cut goes.
+    const hit = cutAtOrEdge(cuts, ms)
+    if (hit) { setCuts(cuts.filter(c => c !== hit)); return }
+    const next = addCutAt({ startMs: sel.start, endMs: sel.end, cuts }, ms, minCutMsRef.current)
+    if (!next) return
+    setEdit(next)
+  }, [cuts, sel.start, sel.end, setEdit])
+  const cutSilences = useCallback((base: VideoEdit, byte: number) => {
+    if (!levels) return
+    setEdit(normalizeEdit({ ...base, cuts: [...base.cuts, ...silentCuts(levels, base.startMs, base.endMs, byte)] }))
+  }, [levels, setEdit])
+  const autoCut = useCallback(() => {
+    if (autoCutMode) { setAutoCutMode(null); return }
+    if (!levels) { toast('No sound levels to cut by', { kind: 'warning', icon: 'auto_cut' }); return }
+    const base = { startMs: sel.start, endMs: sel.end, cuts }
+    const byte = autoThresholdByte(levels, sel.start, sel.end)
+    setAutoCutMode({ base, byte })
+    cutSilences(base, byte)
+  }, [autoCutMode, levels, sel.start, sel.end, cuts, cutSilences])
+  const setAutoCutByte = useCallback((byte: number) => {
+    if (!autoCutMode) return
+    setAutoCutMode({ ...autoCutMode, byte })
+    cutSilences(autoCutMode.base, byte)
+  }, [autoCutMode, cutSilences])
+
   // D / F set the selection edge at the playhead; Space plays/pauses (skipped
   // when the native player or a button has focus — they handle Space already).
   // ←/→ step one frame, Shift+←/→ ten. Listened in the capture phase so a
@@ -840,12 +931,25 @@ export default function Editor() {
       const keys = videoKeysRef.current
       const hit = (id: string) => matchesBinding(keys[id], e, isMac)
       const step = hit('stepBack') ? -1 : hit('stepForward') ? 1 : hit('stepBack10') ? -10 : hit('stepForward10') ? 10 : 0
-      if (hit('trimStart')) {
+      // Auto cut mode: no edits by hand (D, F, X), only its line (2026-12-01).
+      const handsOff = !!autoCutMode && (hit('trimStart') || hit('trimEnd') || hit('addCut'))
+      if (handsOff) {
         e.preventDefault()
-        setSel(s => ({ start: Math.max(0, Math.min(now, s.end - MIN_TRIM_SELECTION_MS)), end: s.end }))
+      } else if (hit('trimStart')) {
+        e.preventDefault()
+        setEdit(normalizeEdit({ startMs: Math.max(0, Math.min(now, sel.end - MIN_TRIM_SELECTION_MS)), endMs: sel.end, cuts }))
       } else if (hit('trimEnd')) {
         e.preventDefault()
-        setSel(s => ({ start: s.start, end: Math.min(durationMs, Math.max(now, s.start + MIN_TRIM_SELECTION_MS)) }))
+        setEdit(normalizeEdit({ startMs: sel.start, endMs: Math.min(durationMs, Math.max(now, sel.start + MIN_TRIM_SELECTION_MS)), cuts }))
+      } else if (hit('addCut')) {
+        e.preventDefault()
+        addCut()
+      } else if (hit('mute')) {
+        e.preventDefault()
+        if (hasAudio) toggleMute()
+      } else if (hit('autoCut')) {
+        e.preventDefault()
+        autoCut()
       } else if (step) {
         e.preventDefault()
         e.stopPropagation()
@@ -853,7 +957,8 @@ export default function Editor() {
         // Read currentTime (not React state) so held / rapid presses
         // accumulate even before the seek lands and timeupdate fires.
         const from = seekTargetRef.current ?? v.currentTime * 1000
-        seekVideo(Math.min(sel.end, Math.max(sel.start, from + step * frameMs)))
+        // A step into a cut lands past it, the way it was going.
+        seekVideo(snapOutOfCut(cuts, Math.min(sel.end, Math.max(sel.start, from + step * frameMs)), step > 0 ? 'forward' : 'back'))
       } else if (hit('playPause') && !(e.code === 'Space' && t?.closest?.('button'))) {
         e.preventDefault()
         if (v.paused) void v.play(); else v.pause()
@@ -861,7 +966,7 @@ export default function Editor() {
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [isVideo, historyId, durationMs, trimBusy, seekVideo, sel.start, sel.end, frameMs])
+  }, [isVideo, historyId, durationMs, trimBusy, seekVideo, sel.start, sel.end, cuts, frameMs, setEdit, addCut, autoCut, autoCutMode, hasAudio, toggleMute])
 
   // Debounce timer for auto-saving annotation JSON as the user draws. Full
   // saves (with the flattened PNG sidecar + fresh thumbnail) happen on every
@@ -1608,12 +1713,22 @@ export default function Editor() {
         <VideoTrimBar
           filmstrip={filmstrip}
           levels={levels}
-          showLevels={!muted && hasAudio}
+          showLevels={(!muted && hasAudio) || !!autoCutMode}
           durationMs={durationMs}
           currentMs={currentMs}
           startMs={sel.start}
           endMs={sel.end}
-          onChange={(start, end) => setSel({ start, end })}
+          cuts={cuts}
+          onChange={(start, end) => { setAutoCutMode(null); setSel({ start, end }) }}
+          onCutsChange={c => { setAutoCutMode(null); setCuts(c) }}
+          autoCutByte={autoCutMode?.byte ?? null}
+          onAutoCutByte={setAutoCutByte}
+          autoCutOn={!!autoCutMode}
+          onAutoCut={autoCut}
+          canAutoCut={!!levels}
+          autoCutKey={videoKeysRef.current.autoCut ? bindingText(videoKeysRef.current.autoCut, isMac) : ''}
+          muteKey={videoKeysRef.current.mute ? bindingText(videoKeysRef.current.mute, isMac) : ''}
+          onMinCutMs={onMinCutMs}
           onSeek={seekVideo}
           onPreview={previewFrame}
           dirty={trimDirty}
@@ -1625,7 +1740,6 @@ export default function Editor() {
           onReset={resetTrim}
           playing={playing}
           autoHide={autoHide}
-          onTogglePlay={togglePlay}
           muted={muted}
           hasAudio={hasAudio}
           onToggleMute={toggleMute}

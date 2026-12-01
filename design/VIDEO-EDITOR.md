@@ -57,7 +57,7 @@ What for (Jasper): see where talking starts, spot silent stretches (for trimming
 - **Layering**: over the frames, under the outside-trim dims (so it fades with the frames), the purple frame and the playhead.
 - **Scale**: each bar the loudest 50 ms slot it covers; -50 dB or quieter is the minimum bar, 0 dB full height. Loud speech can clip with Chromium's automatic gain control, which stays on (Jasper: it keeps normal speech from being too quiet; off, normal speech was ~15 dB quieter); clipping shows at full height.
 - **Data**: the recorder measures the mic's peak every 50 ms of recorded time (`AnalyserNode`, `RecordedClock`: a pause adds nothing, the Mic off measures as silence) and saves one byte per slot with the recording (`levelsFile`), plus `hasAudio` (the Mic on at some point). `shared/audio-levels.ts` holds the maths (unit-tested).
-- **Later**: trimming by audio; a live voice indicator in the recording toolbar (a steady line reacting while the Mic is on, hidden when it's off), from the same measuring.
+- **Used by**: Auto cut (below). The recording toolbar's live mic bars measure separately (pitch bands, `design/LIVE-MIC-BARS.md`).
 - **Known small gaps** (review, 2026-11-30): the waveform spreads over the clip rather than being placed by time (up to ~5% drift on 1-2 s clips); the analyser window (~85 ms) is wider than a slot; the Mic turned on and off only during a pause counts as audio.
 
 ## Intent
@@ -136,12 +136,71 @@ along: scrubbing that keeps showing frames, and a tighter trim cut.
 - **Disabled:** `text-fg-disabled`, no hover, never opacity. Tooltips by
   `data-tip`, one word. No transitions; the spinner stays.
 
+## Cuts (2026-11-30 / 12-01)
+
+What for (Jasper): dead space in the middle of a recording, not only at its
+start or end, cut out by hand or by sound. Lossless, so a cut lands on a
+keyframe (within 0.5 s); frame-exact cuts were weighed and left for later
+(Todo).
+
+- **Model**: the trim (start, end) plus cuts between them; what's kept is
+  the pieces in between (`shared/video-cuts.ts`, unit-tested). A kept piece
+  is at least 0.25 s, a cut at least 0.5 s (and as wide on screen as its two
+  handles), the whole trim at least 0.5 s. Cuts closer than a piece merge; a
+  cut within a piece of the start or end moves that edge instead.
+- **Look** (mockup `.superpowers/brainstorm/75146-1796044908/content/middle-cut-c-v5.html`,
+  Jasper's corrections on it): each kept piece has its own purple frame (the
+  6px bars above and below the strip); a cut is washed like the trimmed-off
+  ends, frames and waveform; its sides are the pieces' own handles, 6px (half
+  the trim handles' 12px), with the grip line, on the cut's side, rounded
+  toward it. The playhead at a piece's end is drawn left of its time, against
+  the handle's inner edge. While a handle is dragged each piece shows its own
+  length.
+- **Rules like the trim**: the playhead never stands inside a cut (a click
+  in a cut moves its nearer handle there, the landing bracket shows it on
+  hover; a handle pushes the playhead along; ←/→ step across; an edit that
+  covers it moves it out); playback jumps over cuts.
+- **X** (changeable): the smallest cut at the playhead; within 0.25 s of any
+  handle it moves that handle to the playhead instead; on a cut's edge it
+  takes the cut back. Tried: 2 s, 0.5 s, then the minimum; buttons for Cut
+  and Auto cut, then keys only, then Auto cut as a button again.
+- **⌘ held** (Ctrl on Windows) over a kept piece or its handles: a trash
+  (`DANGER_ICON_BUTTON`) above the piece, at the time bubbles' height, cuts
+  the piece out (it joins the cuts beside it or moves the trim's edge); not
+  with one piece left. An invisible hot zone from the handles' outer top
+  corners to the trash's top corners keeps it for 1 s after leaving the
+  piece, so a straight move to it works (drawn red while its shape was set).
+- **Auto cut** (C, or the button under Mute, which took Play / Pause's place:
+  Space and a click on the video still play): a mode. The threshold is the
+  clip's own, the split between room noise and voice in its levels (Otsu's
+  method on the trim's level bytes, the middle of an empty gap), kept within
+  -45 to -25 dB, -30 dB without a clear split; a global setting was tried and
+  dropped. Silence = at or under it for 1 s or more, 0.25 s kept next to the
+  sound (none at the trim's edges; levels that stop up to 0.25 s short of the
+  file still reach its end). While on: the waveform shows even muted, a solid
+  2px red line (`danger`) across it at the threshold with its dB at the right
+  end (accent, dotted and dashed were tried) drags up / down and the cuts
+  follow live on top of the edit from when it was turned on; hand edits are
+  locked (handles, clicks that would move them, D / F / X, the ⌘ trash). C or
+  the button again turns it off and keeps the cuts; Trim and Reset too.
+- **Mute**: M (changeable); the choice is remembered for the next video
+  (`lumia:video-muted`).
+- **Saving**: `video:trim` takes the cuts; main tidies them the same way,
+  trims each kept piece to a hidden part file, then joins them with ffmpeg's
+  `concat` demuxer (`cutWebm`; added to both minimal builds). The card's
+  length subtracts the cuts.
+
 ## Measuring the keyframes
 
-Record the same 30s (a scroll and a static stretch) at 1s and at 0.25s
-keyframes; compare file sizes. Keep 0.25s if it adds no more than about
-25%; otherwise try 0.5s. Jasper records (it needs the screen); CC reads the
-sizes from `~/Pictures/Lumia`.
+Planned: record the same 30s at 1s and 0.25s keyframes and compare; keep
+0.25s if it adds no more than about 25%, otherwise try 0.5s.
+
+Done 2026-12-01 by estimate instead, on a real 18 s recording made at
+0.25 s: keyframes ~143 KB each, other frames ~1 KB, so the keyframes are
+most of the file. Dropping keyframes only removes data, so the sizes at
+wider spacings follow: 0.25 s 13.3 MB (+62% vs 1 s), 0.5 s 10.3 MB (+26%),
+1 s 8.2 MB. Jasper picked 0.5 s. A real same-30 s check can still confirm
+it.
 
 ## Left to the builder
 
@@ -152,8 +211,8 @@ sizes from `~/Pictures/Lumia`.
 
 ## Todo (Jasper, 2026-11-22: "save this as todo")
 
-- **Keyframes every 0.25s** + the size measurement above. Not done in this
-  pass; `KEYFRAME_INTERVAL_MS` stays 1000.
-- **Exact trim cut** (WebCodecs re-encode of the stretch from the start
-  handle to the next keyframe, stitched to the copied rest; needs a small JS
-  WebM reader / writer). Later project, after the keyframes.
+- ~~Keyframes every 0.25s~~: done as 0.5 s (2026-12-01, Measuring the
+  keyframes).
+- **Exact trim cut** (WebCodecs re-encode of the stretch from each piece's
+  start to its next keyframe, stitched to the copied rest; needs a small JS
+  WebM reader / writer). Later project.

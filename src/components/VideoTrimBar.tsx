@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { Icon } from './Icon'
-import { ICON_BUTTON, ACCENT_ICON_BUTTON } from './button-classes'
+import { ICON_BUTTON, ACCENT_ICON_BUTTON, DANGER_ICON_BUTTON } from './button-classes'
+import { OnStrip } from './OnStrip'
 import { paintStrip, type StripSprite } from '../lib/filmstrip-build'
-import { paintWaveform } from '../lib/waveform-paint'
+import { paintWaveform, WAVEFORM_BAND_PX } from '../lib/waveform-paint'
+import { removePiece, snapOutOfCut, byteToDb, MIN_CUT_MS, MIN_PIECE_MS, type Cut } from '../../shared/video-cuts'
 /** Format ms as m:ss.cc. Every time in the bar uses it: hundredths so a
  *  single-frame step (≈33 ms at the recorder's 30 fps) visibly changes the readout. */
 export function formatPlayheadTime(ms: number): string {
@@ -30,6 +32,13 @@ const TRACK_HEIGHT_PX = 60
 /** Landing bracket: 12px wide, 2px taller than the track at each end. */
 const BRACKET_W = 12
 const BRACKET_H = TRACK_HEIGHT_PX + 4
+/** A cut's handles: half the trim handles' 12px (Jasper, 2026-11-30). */
+const CUT_HANDLE_W = 6
+/** The Cmd delete button's hot zone keeps it this long after leaving the
+ *  piece (2026-11-30). */
+const HOT_ZONE_MS = 1000
+/** Gap from the strip's top to the delete button's bottom (its pb-[13px]). */
+const HOT_ZONE_BUTTON_BOTTOM = 13
 // The video editor's keys (Editor.tsx handles them) are in
 // src/lib/editor-keys.ts and changeable in Settings › Hotkeys (2026-11-24).
 
@@ -49,7 +58,17 @@ interface TrackProps {
   currentMs: number
   startMs: number
   endMs: number
+  /** Stretches cut out between start and end, sorted (2026-11-30). */
+  cuts: Cut[]
   onChange: (startMs: number, endMs: number) => void
+  onCutsChange: (cuts: Cut[]) => void
+  /** The smallest cut at the track's current width (its two handles), for
+   *  X's new cuts. */
+  onMinCutMs: (ms: number) => void
+  /** Auto cut mode's silence threshold (a byte on the levels' scale), or
+   *  null when it's off: a line over the waveform, dragged up or down. */
+  autoCutByte: number | null
+  onAutoCutByte: (byte: number) => void
   onSeek: (ms: number) => void
   /** While a handle is dragged, the video shows that handle's frame
    *  (2026-11-23); `null` when the drag ends: back to the playhead. */
@@ -63,6 +82,7 @@ interface ActionsProps {
   currentMs: number
   startMs: number
   endMs: number
+  cuts: Cut[]
   durationMs: number
   /** Selection differs from what's applied — Apply is meaningful. */
   dirty: boolean
@@ -76,14 +96,23 @@ interface ActionsProps {
   onReset: () => void
   /** Our own player controls (2026-11-22; the native ones are gone). */
   playing: boolean
-  onTogglePlay: () => void
   muted: boolean
   /** The recording has sound: only then is Mute shown. */
   hasAudio: boolean
   onToggleMute: () => void
+  /** Auto cut mode (C): the button under Mute shows its on state. */
+  autoCutOn: boolean
+  onAutoCut: () => void
+  /** Only recordings with the mic's levels can be cut by sound. */
+  canAutoCut: boolean
+  /** Auto cut's and Mute's keys as their tooltips show them (Settings › Hotkeys). */
+  autoCutKey: string
+  muteKey: string
 }
 
-type DragTarget = 'start' | 'end' | 'seek'
+/** A cut's edges: `ca<i>` its start (the end handle of the piece before),
+ *  `cb<i>` its end (the start handle of the piece after). */
+type DragTarget = 'start' | 'end' | 'seek' | `ca${number}` | `cb${number}`
 
 /** A time over a point of the track, in the tooltip's styling with a
  *  little triangle pointing down at it (like QuickTime Player). It sits
@@ -106,7 +135,7 @@ function TimeBubble({ left, ms }: { left: string; ms: number }) {
 /** The filmstrip, two handles for the trim range, a playhead, and the area
  *  outside the selection dimmed. */
 function TrimTrack({
-  filmstrip, levels, showLevels, durationMs, currentMs, startMs, endMs, onChange, onSeek, onPreview, disabled, playing,
+  filmstrip, levels, showLevels, durationMs, currentMs, startMs, endMs, cuts, onChange, onCutsChange, onMinCutMs, autoCutByte, onAutoCutByte, onSeek, onPreview, disabled, playing,
 }: TrackProps) {
   const trackRef = useRef<HTMLDivElement | null>(null)
   const dragRef = useRef<DragTarget | null>(null)
@@ -148,6 +177,26 @@ function TrimTrack({
     paintWaveform(canvas, showLevels ? levels : null, trackWidth, TRACK_HEIGHT_PX)
   }, [levels, showLevels, trackWidth])
 
+  // Cmd (Ctrl on Windows) held: every kept piece shows a delete button above
+  // it, when there's more than one (Jasper, 2026-11-30). Read from every key and pointer event, like the
+  // Dashboard's Cmd, so a key let go outside the window doesn't stick.
+  const [modHeld, setModHeld] = useState(false)
+  useEffect(() => {
+    const mac = document.documentElement.classList.contains('mac')
+    const fromEvent = (e: KeyboardEvent | PointerEvent) => setModHeld(mac ? e.metaKey : e.ctrlKey)
+    const off = () => setModHeld(false)
+    window.addEventListener('keydown', fromEvent, true)
+    window.addEventListener('keyup', fromEvent, true)
+    window.addEventListener('pointermove', fromEvent, true)
+    window.addEventListener('blur', off)
+    return () => {
+      window.removeEventListener('keydown', fromEvent, true)
+      window.removeEventListener('keyup', fromEvent, true)
+      window.removeEventListener('pointermove', fromEvent, true)
+      window.removeEventListener('blur', off)
+    }
+  }, [])
+
   // Not clamped to the track: the handles sit just outside it at the ends,
   // and applyDrag clamps every target anyway.
   const msAt = useCallback((clientX: number) => {
@@ -160,31 +209,71 @@ function TrimTrack({
   // The playhead never leaves the selection. A handle leaves it where it is
   // and only pushes it along when it runs into it; dragging the handle back
   // leaves the playhead where the push stopped.
+  // Auto cut mode's threshold line is the only thing to drag then.
+  const handlesLocked = autoCutByte !== null
+  // With cuts (2026-11-30) every handle stays between its neighbours: a kept
+  // piece at least MIN_PIECE_MS, a cut at least MIN_CUT_MS and as wide as its
+  // two handles (12px), so the order start, cut, cut, …, end never changes.
+  const minCutMs = Math.max(MIN_CUT_MS, trackWidth > 0 ? (2 * CUT_HANDLE_W / trackWidth) * durationMs : 0)
+  useEffect(() => { onMinCutMs(Math.ceil(minCutMs)) }, [minCutMs, onMinCutMs])
   const applyDrag = useCallback((target: DragTarget, ms: number) => {
     if (target === 'start') {
-      const s = Math.max(0, Math.min(ms, endMs - MIN_TRIM_SELECTION_MS))
+      const s = Math.max(0, Math.min(ms, cuts[0] ? cuts[0].startMs - MIN_PIECE_MS : endMs - MIN_TRIM_SELECTION_MS))
       onChange(s, endMs)
       if (currentMs < s) onSeek(s)
     } else if (target === 'end') {
-      const e = Math.min(durationMs, Math.max(ms, startMs + MIN_TRIM_SELECTION_MS))
+      const e = Math.min(durationMs, Math.max(ms, cuts.length ? cuts[cuts.length - 1].endMs + MIN_PIECE_MS : startMs + MIN_TRIM_SELECTION_MS))
       onChange(startMs, e)
       if (currentMs > e) onSeek(e)
+    } else if (target === 'seek') {
+      // Never into a cut: to the nearer edge of what's kept (2026-11-30).
+      onSeek(snapOutOfCut(cuts, Math.min(endMs, Math.max(startMs, ms))))
     } else {
-      onSeek(Math.min(endMs, Math.max(startMs, ms)))
+      const i = Number(target.slice(2))
+      const c = cuts[i]
+      if (!c) return
+      const next = cuts.slice()
+      if (target[1] === 'a') {
+        const lo = (cuts[i - 1]?.endMs ?? startMs) + MIN_PIECE_MS
+        next[i] = { startMs: Math.round(Math.max(lo, Math.min(ms, c.endMs - minCutMs))), endMs: c.endMs }
+      } else {
+        const hi = (cuts[i + 1]?.startMs ?? endMs) - MIN_PIECE_MS
+        next[i] = { startMs: c.startMs, endMs: Math.round(Math.min(hi, Math.max(ms, c.startMs + minCutMs))) }
+      }
+      onCutsChange(next)
+      // Like a trim handle, a cut's handle pushes the playhead along when it
+      // runs into it: the playhead never stands inside a cut.
+      const n = next[i]
+      if (currentMs > n.startMs && currentMs < n.endMs) onSeek(target[1] === 'a' ? n.startMs : n.endMs)
     }
-  }, [startMs, endMs, durationMs, currentMs, onChange, onSeek])
+  }, [startMs, endMs, cuts, minCutMs, durationMs, currentMs, onChange, onCutsChange, onSeek])
+  const edgeMs = (t: DragTarget | null): number | null => {
+    if (t === 'start') return startMs
+    if (t === 'end') return endMs
+    if (t && t !== 'seek') { const c = cuts[Number(t.slice(2))]; return c ? (t[1] === 'a' ? c.startMs : c.endMs) : null }
+    return null
+  }
 
   const onPointerDown = (target: DragTarget) => (e: React.PointerEvent) => {
     if (disabled || e.button !== 0) return // left button only (the right-click menu was removed, 2026-11-23)
     e.stopPropagation()
     e.preventDefault()
+    // Auto cut mode: the handles don't move by hand (Jasper, 2026-12-01);
+    // a press on one does nothing, a press on the strip only seeks.
+    if (handlesLocked && target !== 'seek') return
     const ms = msAt(e.clientX)
-    grabOffsetRef.current = target === 'start' ? ms - startMs : target === 'end' ? ms - endMs : 0
+    const edge = edgeMs(target)
+    grabOffsetRef.current = edge !== null && target !== 'seek' ? ms - edge : 0
     // A press outside the selection grabs the nearest handle and moves it
     // there, so the drag that follows keeps moving that handle.
-    if (target === 'seek') {
+    if (target === 'seek' && !handlesLocked) {
       if (ms < startMs) target = 'start'
       else if (ms > endMs) target = 'end'
+      else {
+        // In a cut: its nearer handle, as outside the trim (2026-11-30).
+        const i = cuts.findIndex(c => ms > c.startMs && ms < c.endMs)
+        if (i >= 0) target = ms - cuts[i].startMs <= cuts[i].endMs - ms ? `ca${i}` : `cb${i}`
+      }
     }
     dragRef.current = target
     setDragging(target)
@@ -201,7 +290,7 @@ function TrimTrack({
   }
   const onPointerUp = () => { dragRef.current = null; setDragging(null) }
   // The video follows a dragged handle, and returns to the playhead after.
-  const previewMs = dragging === 'start' ? startMs : dragging === 'end' ? endMs : null
+  const previewMs = dragging === 'seek' ? null : edgeMs(dragging)
   useEffect(() => { onPreview(previewMs) }, [previewMs, onPreview])
   // Also end it if the capture is lost or the window loses focus mid-drag.
   useEffect(() => {
@@ -220,15 +309,65 @@ function TrimTrack({
   // Hovering outside the selection previews where a click would put the
   // nearest handle. Hidden over the handles themselves and while dragging.
   const [hoverMs, setHoverMs] = useState<number | null>(null)
+  // The piece whose Cmd delete button shows (Jasper, 2026-11-30): the piece
+  // under the pointer, its handles counting as the piece. Leaving it, the
+  // hot zone (a trapezoid from the piece's outer handle edges up to the
+  // button) keeps it for HOT_ZONE_MS, so a straight move to the button
+  // doesn't lose it on the way; on the button it stays; anywhere else it goes.
+  const [shownPiece, setShownPiece] = useState<number | null>(null)
+  const zoneTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const clearZone = () => { if (zoneTimerRef.current) clearTimeout(zoneTimerRef.current); zoneTimerRef.current = null }
+  useEffect(() => clearZone, [])
   const onTrackPointerMove = (e: React.PointerEvent) => {
     onPointerMove(e)
-    const overHandle = (e.target as HTMLElement).closest?.('[role="slider"]')
-    setHoverMs(disabled || dragRef.current || overHandle ? null : msAt(e.clientX))
+    const target = e.target as HTMLElement
+    // On the button: keep it (a narrow piece is thinner than the button).
+    if (target.closest?.('[data-piece-delete]')) { clearZone(); return }
+    // In the hot zone: keep it for HOT_ZONE_MS from entering, then let go.
+    if (target.closest?.('[data-piece-hotzone]')) {
+      setHoverMs(null)
+      if (!zoneTimerRef.current) zoneTimerRef.current = setTimeout(() => { zoneTimerRef.current = null; setShownPiece(null) }, HOT_ZONE_MS)
+      return
+    }
+    clearZone()
+    const overHandle = target.closest?.('[role="slider"]') as HTMLElement | null
+    const ms = msAt(e.clientX)
+    setHoverMs(disabled || dragRef.current || overHandle ? null : ms)
+    // A handle's piece: the trim start's is the first, a cut's start handle
+    // ends piece i, its end handle starts piece i + 1, the trim end's is the last.
+    const t = overHandle?.dataset.target
+    const piece = disabled || dragRef.current ? null
+      : t ? (t === 'start' ? 0 : t === 'end' ? cuts.length : Number(t.slice(2)) + (t[1] === 'b' ? 1 : 0))
+      : pieces.findIndex(p => ms >= p.startMs && ms <= p.endMs)
+    setShownPiece(piece === null || piece < 0 ? null : piece)
   }
+  const onTrackPointerLeave = () => { setHoverMs(null); clearZone(); setShownPiece(null) }
 
-  const landing = hoverMs === null ? null
+  // Kept pieces and every handle, start to end (2026-11-30).
+  const pieces: Cut[] = []
+  {
+    let from = startMs
+    for (const c of cuts) { pieces.push({ startMs: from, endMs: c.startMs }); from = c.endMs }
+    pieces.push({ startMs: from, endMs })
+  }
+  const handles: { target: DragTarget; ms: number; faces: 'start' | 'end'; label: string; width: number }[] = [
+    { target: 'start', ms: startMs, faces: 'start', label: 'Trim start', width: BRACKET_W },
+    ...cuts.flatMap((c, i) => [
+      { target: `ca${i}` as DragTarget, ms: c.startMs, faces: 'end' as const, label: 'Cut start', width: CUT_HANDLE_W },
+      { target: `cb${i}` as DragTarget, ms: c.endMs, faces: 'start' as const, label: 'Cut end', width: CUT_HANDLE_W },
+    ]),
+    { target: 'end', ms: endMs, faces: 'end', label: 'Trim end', width: BRACKET_W },
+  ]
+  const playheadAtPieceEnd = pieces.some(p => Math.abs(currentMs - p.endMs) < 1)
+  const draggedHandle = dragging && dragging !== 'seek' ? handles.find(h => h.target === dragging) ?? null : null
+
+  const hoverCut = hoverMs === null ? undefined : cuts.find(c => hoverMs > c.startMs && hoverMs < c.endMs)
+  const landing = hoverMs === null || handlesLocked ? null
     : hoverMs < startMs ? { ms: Math.max(0, hoverMs), side: 'start' as const }
     : hoverMs > endMs ? { ms: Math.min(durationMs, hoverMs), side: 'end' as const }
+    // In a cut: the nearer cut handle would land there. Its start is the end
+    // handle of the piece before ("]"), its end the start handle after ("[").
+    : hoverCut ? { ms: hoverMs, side: hoverMs - hoverCut.startMs <= hoverCut.endMs - hoverMs ? 'end' as const : 'start' as const }
     : null
 
   return (
@@ -243,7 +382,7 @@ function TrimTrack({
         style={{ height: TRACK_HEIGHT_PX }}
         onPointerDown={onPointerDown('seek')}
         onPointerMove={onTrackPointerMove}
-        onPointerLeave={() => setHoverMs(null)}
+        onPointerLeave={onTrackPointerLeave}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
         onLostPointerCapture={onPointerUp}
@@ -261,11 +400,52 @@ function TrimTrack({
           className={`absolute inset-0 w-full h-full pointer-events-none ${corners}`}
           aria-hidden="true"
         />
+        {/* Auto cut mode's threshold (2026-12-01): a 2px solid red (danger, like the playhead) line across
+            the waveform at the height a bar of that level reaches, so the
+            bars under it are what counts as silence. Its 10px grab band
+            drags it up or down (the resize up/down pointer); its level in
+            dB at the right end. */}
+        {autoCutByte !== null && levels && (() => {
+          const lineBottom = Math.round((autoCutByte / 255) * (WAVEFORM_BAND_PX - 1))
+          const byteAt = (clientY: number) => {
+            const el = trackRef.current
+            if (!el) return autoCutByte
+            const fromBottom = el.getBoundingClientRect().bottom - clientY - 1
+            return Math.max(0, Math.min(255, Math.round((fromBottom / (WAVEFORM_BAND_PX - 1)) * 255)))
+          }
+          return (
+            <div
+              className="absolute inset-x-0 h-2.5 z-20 cursor-ns-resize"
+              style={{ bottom: lineBottom - 4 }}
+              data-tip="Silence"
+              onPointerDown={e => {
+                if (disabled || e.button !== 0) return
+                e.stopPropagation(); e.preventDefault()
+                try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId) } catch { /* ignore */ }
+                onAutoCutByte(byteAt(e.clientY))
+              }}
+              onPointerMove={e => {
+                e.stopPropagation()
+                if (!(e.currentTarget as HTMLElement).hasPointerCapture?.(e.pointerId)) return
+                onAutoCutByte(byteAt(e.clientY))
+              }}
+            >
+              <div className="absolute inset-x-0 top-1/2 -translate-y-1/2 h-0.5 bg-danger pointer-events-none" />
+              <div className="absolute right-1.5 bottom-full mb-0.5 px-1.5 py-0.5 rounded-md bg-tooltip ring-1 ring-inset ring-tooltip-ring text-on-tooltip text-[10px] font-medium tabular-nums whitespace-nowrap pointer-events-none">
+                {Math.round(byteToDb(autoCutByte))} dB
+              </div>
+            </div>
+          )
+        })()}
         {/* Outside the selection: darkened in dark mode (70% black), lightened
             in light mode (70% white), so the cut-off frames sink into the bar
             (2026-11-22; dark was 65% black, then washed white and undone). */}
         <div className={`absolute inset-y-0 left-0 ${squareLeft ? '' : 'rounded-l-md'} bg-black/70 in-[.light]:bg-white/70 pointer-events-none`} style={{ width: `${pct(startMs)}%` }} />
         <div className={`absolute inset-y-0 right-0 ${squareRight ? '' : 'rounded-r-md'} bg-black/70 in-[.light]:bg-white/70 pointer-events-none`} style={{ width: `${100 - pct(endMs)}%` }} />
+        {/* Cuts (2026-11-30): washed like the trimmed-off ends. */}
+        {cuts.map((c, i) => (
+          <div key={i} className="absolute inset-y-0 bg-black/70 in-[.light]:bg-white/70 pointer-events-none" style={{ left: `${pct(c.startMs)}%`, width: `${pct(c.endMs) - pct(c.startMs)}%` }} />
+        ))}
         {/* The strip's edge (2026-11-22): a 1px `line-subtle` ring just
             outside the strip, on the bar (an inset one over the frames read
             too strong: the see-through line let the frames shine through).
@@ -276,17 +456,24 @@ function TrimTrack({
             Tried before: white, white with a dark edge, accent 2 / 3 / 4px
             with white or line-strong edges. Under the purple frame and
             handles. */}
+        {/* At the end of a kept piece (a cut's start, the trim's end) the
+            line sits left of its time, against the handle's inner edge: drawn
+            right of it, it went under that piece's end handle (2026-11-30). */}
         <div
           className="absolute inset-y-0 w-0.5 bg-danger pointer-events-none"
-          style={{ left: `${pct(currentMs)}%` }}
+          style={{ left: `calc(${pct(currentMs)}% - ${playheadAtPieceEnd ? 2 : 0}px)` }}
         />
         {/* Selection frame */}
         {/* The purple frame: plain accent bars, no shadow (2026-11-23,
             shadows tried and dropped). */}
-        <div
-          className="absolute -top-1.5 -bottom-1.5 border-y-[6px] border-accent pointer-events-none"
-          style={{ left: `${pct(startMs)}%`, width: `${pct(endMs) - pct(startMs)}%` }}
-        />
+        {/* One per kept piece: a cut splits the frame (2026-11-30). */}
+        {pieces.map((p, i) => (
+          <div
+            key={i}
+            className="absolute -top-1.5 -bottom-1.5 border-y-[6px] border-accent pointer-events-none"
+            style={{ left: `${pct(p.startMs)}%`, width: `${pct(p.endMs) - pct(p.startMs)}%` }}
+          />
+        ))}
         {/* Where a click would land the nearest handle, drawn as a bracket
              opening toward what stays: "[" for start, "]" for end (mirrored).
              Its 2px arms sit right against the filmstrip's top and bottom
@@ -316,18 +503,23 @@ function TrimTrack({
           </svg>
         )}
         {/* Handles */}
-        {(['start', 'end'] as const).map(h => (
+        {/* A cut's edges are the pieces' own handles: the end handle of the
+            piece before it and the start handle of the piece after, both on
+            the cut's side, like the trim handles on the trimmed-off side. */}
+        {handles.map(({ target: h, ms, faces, label, width }) => (
           <div
             key={h}
             role="slider"
-            aria-label={h === 'start' ? 'Trim start' : 'Trim end'}
+            data-target={h}
+            aria-label={label}
             aria-valuemin={0}
             aria-valuemax={durationMs}
-            aria-valuenow={h === 'start' ? startMs : endMs}
-            className={`absolute -top-1.5 -bottom-1.5 w-3 bg-accent flex items-center justify-center ${
-              h === 'start' ? 'rounded-l-md -translate-x-full' : 'rounded-r-md'
-            } ${disabled ? '' : 'cursor-ew-resize'}`}
-            style={{ left: `${pct(h === 'start' ? startMs : endMs)}%` }}
+            aria-valuenow={ms}
+            className={`absolute -top-1.5 -bottom-1.5 ${width === BRACKET_W ? 'w-3' : 'w-1.5'} bg-accent flex items-center justify-center ${
+              faces === 'start' ? 'rounded-l-md -translate-x-full' : 'rounded-r-md'
+            } ${disabled || handlesLocked ? '' : 'cursor-ew-resize'}`}
+            aria-disabled={handlesLocked || undefined}
+            style={{ left: `${pct(ms)}%` }}
             onPointerDown={onPointerDown(h)}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -340,28 +532,85 @@ function TrimTrack({
             <div className="w-0.5 h-3 rounded bg-[color-mix(in_srgb,var(--color-on-accent)_60%,var(--color-accent))]" />
           </div>
         ))}
+        {/* With Cmd held, a delete button over each kept piece's middle,
+            above the frame's overhang where the time bubbles sit: that piece
+            is cut out too (it joins the cuts beside it, or moves the trim's
+            edge). Not with one piece: something is always kept. Grey at
+            rest, red under the pointer, like every delete. */}
+        {/* The hot zone (invisible; it was transparent red while Jasper set
+            its shape, 2026-11-30): from the outer top corners of the piece's handles
+            (they stand 6px above the strip; the zone fills down to the
+            strip's top between them) up to the button's top corners, so the
+            button sits inside it
+            (the button is above it and takes its own clicks). Only the
+            polygon takes the pointer. */}
+        {modHeld && !disabled && !handlesLocked && dragging === null && pieces.length > 1 && shownPiece !== null && pieces[shownPiece] && trackWidth > 0 && (() => {
+          const p = pieces[shownPiece]
+          const px = (ms: number) => (ms / durationMs) * trackWidth
+          const l = px(p.startMs) - (shownPiece === 0 ? BRACKET_W : CUT_HANDLE_W)
+          const r = px(p.endMs) + (shownPiece === pieces.length - 1 ? BRACKET_W : CUT_HANDLE_W)
+          const mid = px((p.startMs + p.endMs) / 2)
+          const h = HOT_ZONE_BUTTON_BOTTOM + 32
+          return (
+            <svg className="absolute bottom-full left-0 overflow-visible pointer-events-none z-20" width={trackWidth} height={h} aria-hidden="true">
+              <polygon
+                data-piece-hotzone
+                className="fill-transparent pointer-events-auto"
+                points={`${l},${h} ${l},${h - 6} ${mid - 16},0 ${mid + 16},0 ${r},${h - 6} ${r},${h}`}
+              />
+            </svg>
+          )
+        })()}
+        {/* Only over the piece under the pointer. The button stands on a
+            see-through strip down to the track's top, inside the track's own
+            element, so moving up to it never leaves the track (which would
+            clear the hover and take the button away). */}
+        {modHeld && !disabled && !handlesLocked && dragging === null && pieces.length > 1 && pieces.map((p, i) => shownPiece === i && (
+          <div
+            key={i}
+            data-piece-delete
+            className="absolute bottom-full pb-[13px] -translate-x-1/2 z-30"
+            style={{ left: `${pct((p.startMs + p.endMs) / 2)}%` }}
+            onPointerDown={e => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className={DANGER_ICON_BUTTON}
+              onClick={() => {
+                const next = removePiece({ startMs, endMs, cuts }, i)
+                if (!next) return
+                onChange(next.startMs, next.endMs)
+                onCutsChange(next.cuts)
+              }}
+              data-tip="Remove"
+              aria-label="Cut this part out"
+            >
+              <Icon name="delete" className="text-[16px]" />
+            </button>
+          </div>
+        ))}
         {/* Time bubbles, QuickTime-style (2026-11-22): the start time over
             the start handle while it's dragged, the end time over the end
             handle, the playhead's time over the playhead while the video
             plays or the playhead is dragged. Centred on the handle (it sits
             12px outside its line) or on the playhead line. */}
-        {dragging === 'start' && <TimeBubble left={`calc(${pct(startMs)}% - 6px)`} ms={startMs} />}
-        {dragging === 'end' && <TimeBubble left={`calc(${pct(endMs)}% + 6px)`} ms={endMs} />}
+        {draggedHandle && <TimeBubble left={`calc(${pct(draggedHandle.ms)}% ${draggedHandle.faces === 'start' ? '-' : '+'} ${draggedHandle.width / 2}px)`} ms={draggedHandle.ms} />}
         {/* The landing bracket gets its time too (2026-11-23), the triangle
             on the bracket's vertical stroke (1px outside the time's line). */}
         {landing && dragging === null && <TimeBubble left={`calc(${pct(landing.ms)}% ${landing.side === 'start' ? '-' : '+'} 1px)`} ms={landing.ms} />}
-        {/* While a handle is dragged, the trimmed clip's length sits in the
-            middle of the selection, over the frames (2026-11-22; it was in
-            the handle's bubble). Tooltip styling, no triangle. */}
-        {(dragging === 'start' || dragging === 'end') && (
+        {/* While a handle is dragged, each kept piece's length sits in its
+            middle, over the frames (2026-11-22, one length for the selection;
+            per piece since cuts, 2026-11-30). Tooltip styling, no triangle. */}
+        {draggedHandle && pieces.map((p, i) => (
           <div
+            key={i}
             className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none px-2 py-1 rounded-md bg-tooltip ring-1 ring-inset ring-tooltip-ring text-on-tooltip text-xs font-medium tabular-nums whitespace-nowrap"
-            style={{ left: `${(pct(startMs) + pct(endMs)) / 2}%` }}
+            style={{ left: `${(pct(p.startMs) + pct(p.endMs)) / 2}%` }}
           >
-            {formatDuration(endMs - startMs)}
+            {formatDuration(p.endMs - p.startMs)}
           </div>
-        )}
-        {(dragging === 'seek' || (playing && dragging === null)) && <TimeBubble left={`calc(${pct(currentMs)}% + 1px)`} ms={currentMs} />}
+        ))}
+        {(dragging === 'seek' || (playing && dragging === null)) && <TimeBubble left={`calc(${pct(currentMs)}% ${playheadAtPieceEnd ? '-' : '+'} 1px)`} ms={currentMs} />}
       </div>
 
     </div>
@@ -373,21 +622,31 @@ function TrimTrack({
  *  all 32px icon buttons. A button that can't act shows disabled rather
  *  than going, so the stacks keep their shape. */
 function SideControls({ side, ...p }: ActionsProps & { side: 'left' | 'right' }) {
-  const isFullRange = p.startMs <= 0 && p.endMs >= p.durationMs
+  const isFullRange = p.startMs <= 0 && p.endMs >= p.durationMs && p.cuts.length === 0
   if (side === 'left') {
     return (
+      // Mute over Auto cut (2026-12-01; Play / Pause was on top until then:
+      // Space and a click on the video play and pause).
       <div className="flex flex-col gap-2 flex-shrink-0">
-        <button onClick={p.onTogglePlay} className={ICON_BUTTON} data-tip={p.playing ? 'Pause' : 'Play'} aria-label={p.playing ? 'Pause' : 'Play'}>
-          <Icon name={p.playing ? 'pause' : 'play_arrow'} className="text-[16px]" />
-        </button>
         <button
           onClick={p.onToggleMute}
           disabled={!p.hasAudio}
           className={ICON_BUTTON}
-          data-tip={!p.hasAudio ? 'No sound' : p.muted ? 'Unmute' : 'Mute'}
+          data-tip={!p.hasAudio ? 'No sound' : `${p.muted ? 'Unmute' : 'Mute'}${p.muteKey ? ` (${p.muteKey})` : ''}`}
           aria-label={!p.hasAudio ? 'The video has no sound' : p.muted ? 'Unmute' : 'Mute'}
         >
           <Icon name={p.muted || !p.hasAudio ? 'volume_off' : 'volume_up'} className="text-[16px]" />
+        </button>
+        <button
+          onClick={p.onAutoCut}
+          disabled={p.disabled || p.busy || !p.canAutoCut}
+          aria-pressed={p.autoCutOn}
+          className={`${ICON_BUTTON} group/on relative`}
+          data-tip={!p.canAutoCut ? 'No levels' : p.autoCutKey ? `Auto cut (${p.autoCutKey})` : 'Auto cut'}
+          aria-label={!p.canAutoCut ? 'Auto cut needs a recording made with the Mic on' : p.autoCutOn ? 'Stop cutting silences' : 'Cut the silences out'}
+        >
+          <Icon name="auto_cut" className="text-[16px]" />
+          {p.autoCutOn && <OnStrip />}
         </button>
       </div>
     )

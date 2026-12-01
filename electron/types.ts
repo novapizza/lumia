@@ -142,7 +142,7 @@ export interface HistoryItem {
   // Recording only: the applied trim, always cut from `filePath` (the
   // untouched original). `actualStartMs` is where the lossless cut really
   // begins — the keyframe at or before `startMs`.
-  trim?: { startMs: number; endMs: number; actualStartMs: number }
+  trim?: { startMs: number; endMs: number; actualStartMs: number; cuts?: { startMs: number; endMs: number }[] }
   // Recording only: length of the original file (`filePath`) in ms, read from
   // its Duration header. Set when the recording is saved; older rows get it
   // filled in the background the first time their day is read.
