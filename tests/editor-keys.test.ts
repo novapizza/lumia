@@ -72,3 +72,18 @@ test('keycapsOf uses macOS symbols and arrows', () => {
   assert.deepEqual(keycapsOf('Alt', true), ['⌥'])
   assert.deepEqual(keycapsOf('Space', true), ['Space'])
 })
+
+test('video: X adds a cut at the playhead (2026-11-30)', () => {
+  assert.equal(defaultKeymap('video', true).addCut, 'X')
+  assert.equal(defaultKeymap('video', false).addCut, 'X')
+})
+
+test('video: C cuts the silent stretches (2026-11-30)', () => {
+  assert.equal(defaultKeymap('video', true).autoCut, 'C')
+  assert.equal(defaultKeymap('video', false).autoCut, 'C')
+})
+
+test('video: M mutes and unmutes (2026-12-01)', () => {
+  assert.equal(defaultKeymap('video', true).mute, 'M')
+  assert.equal(defaultKeymap('video', false).mute, 'M')
+})

@@ -36,9 +36,17 @@ export function formatDuration(ms: number): string {
 }
 
 /** A recording's length as the user sees it: the trimmed part when trimmed
- *  (from the real, keyframe-snapped start), else the whole file. */
-export function recordingLengthMs(item: { durationMs?: number; trim?: { endMs: number; actualStartMs: number } }): number | undefined {
-  if (item.trim) return Math.max(0, item.trim.endMs - item.trim.actualStartMs)
+ *  (from the real, keyframe-snapped start), less its cuts (2026-11-30; each
+ *  piece's own snap isn't known, so a cut clip may run a little longer),
+ *  else the whole file. */
+export function recordingLengthMs(item: {
+  durationMs?: number
+  trim?: { endMs: number; actualStartMs: number; cuts?: { startMs: number; endMs: number }[] }
+}): number | undefined {
+  if (item.trim) {
+    const cut = (item.trim.cuts ?? []).reduce((sum, c) => sum + Math.max(0, c.endMs - c.startMs), 0)
+    return Math.max(0, item.trim.endMs - item.trim.actualStartMs - cut)
+  }
   return item.durationMs
 }
 

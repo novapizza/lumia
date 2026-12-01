@@ -7,6 +7,7 @@ import { TooltipLayer } from '../../components/TooltipLayer'
 import { ToastBox } from '../../components/Toast'
 import { ICON_BUTTON, DANGER_ICON_BUTTON } from '../../components/button-classes'
 import { OnStrip } from '../../components/OnStrip'
+import { MicBars } from './MicBars'
 import { DEFAULT_ANNOTATION_COLOR } from '../../../shared/annotation'
 import { SELECT_TOOLS, DRAW_TOOLS, EXTRA_TOOLS, COLORS, type Tool } from '../../components/AnnotationCanvas/tools'
 import { StrokeControl, COLOR_NAMES, toolTip } from '../../components/AnnotationCanvas/ToolBar'
@@ -281,7 +282,10 @@ export default function RecordingToolbar() {
       data-tip={!micAvailable ? 'No microphone' : micEnabled ? 'Mute' : 'Microphone'}
       aria-label={!micAvailable ? 'No microphone available' : micEnabled ? 'Mute microphone' : 'Turn on microphone'}
     >
-      <Icon name={micAvailable && micEnabled ? 'mic' : 'mic_off'} className="text-[16px]" />
+      {/* Mic on: the live bars in the icon's place (2026-11-30), flat while paused. */}
+      {micAvailable && micEnabled
+        ? <MicBars live={phase !== 'paused'} />
+        : <Icon name="mic_off" className="text-[16px]" />}
       {micAvailable && micEnabled && <OnStrip />}
     </button>
   )

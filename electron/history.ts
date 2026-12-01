@@ -230,6 +230,7 @@ export class HistoryStore {
       // Thumbnails are app-managed artifacts — dropped in every mode.
       item.thumbnailFile ? thumbnailPathFor(item.thumbnailFile) : undefined,
       item.stripFile ? thumbnailPathFor(item.stripFile) : undefined,
+      item.levelsFile ? thumbnailPathFor(item.levelsFile) : undefined,
     ].filter((p): p is string => !!p)
     await this.editHistory.remove(item.id)
     for (const p of paths) {
