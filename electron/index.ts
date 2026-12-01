@@ -1345,6 +1345,96 @@ app.whenReady().then(async () => {
     callback(false)
   })
 
+  // Registered before the main window is created (2026-11-30; it came
+  // ~1,700 lines later, after two awaited startup steps): every Dashboard
+  // thumbnail showed as a broken image on the first launch after the 3.0.2
+  // update, which fits a page asking for lumia-media:// images before the
+  // scheme was handled (OPEN-QUESTIONS › Built, not tested). Uses only
+  // top-level imports.
+  //
+  // Stream a local recording into <video> with Range support, instead of the
+  // renderer reading the entire file over IPC and holding it as a Blob (a
+  // multi-hundred-MB recording would OOM both processes). The URL shape is
+  // `lumia-media://stream/?path=<encodeURIComponent(absPath)>`.
+  //
+  // Range is handled explicitly: <video> seeks by re-requesting a byte range,
+  // and the response MUST be 206 with Content-Range / Accept-Ranges or the
+  // scrubber is dead. (net.fetch of a file:// URL does not forward the Range
+  // header, so seeking silently fell back to a full-file 200 — no seeking.)
+  protocol.handle('lumia-media', async (request) => {
+    try {
+      const reqUrl = new URL(request.url)
+      const filePath = reqUrl.searchParams.get('path')
+      if (!filePath) return new Response('Missing path', { status: 400 })
+      const normalized = resolve(normalize(filePath))
+      // Same sandbox as file:read (the home directory and the save
+      // folders, capture-folder.ts) — never serve arbitrary disk paths.
+      if (!isAllowedPath(normalized)) {
+        // A refused path is a bug signal (e.g. a profile dir outside the home
+        // directory), not a normal miss - say so instead of failing silently.
+        console.warn('[lumia-media] refused path outside the home directory and save folders:', normalized)
+        return new Response('Forbidden', { status: 403 })
+      }
+
+      const total = (await stat(normalized)).size
+      const ext = extname(normalized).toLowerCase()
+      const contentType =
+        ext === '.mp4' ? 'video/mp4' :
+        ext === '.webm' ? 'video/webm' :
+        ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' :
+        ext === '.png' ? 'image/png' :
+        ext === '.webp' ? 'image/webp' :
+        'application/octet-stream'
+
+      const toWeb = (start?: number, end?: number) =>
+        Readable.toWeb(createReadStream(normalized, { start, end })) as unknown as ReadableStream<Uint8Array>
+
+      // CORS only for Lumia's own pages (dev server, packaged file://), so a
+      // crossOrigin <video> can be drawn to a canvas and exported (thumbnail
+      // grabs) while other origins, e.g. the OAuth window, still can't read files.
+      const origin = request.headers.get('origin')
+      const appOriginCors: Record<string, string> =
+        origin && (origin === 'null' || origin === 'file://' || /^http:\/\/localhost:\d+$/.test(origin))
+          ? { 'Access-Control-Allow-Origin': origin }
+          : {}
+
+      const rangeHeader = request.headers.get('range')
+      const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null
+      if (m && total > 0) {
+        let start = m[1] ? parseInt(m[1], 10) : 0
+        let end = m[2] ? parseInt(m[2], 10) : total - 1
+        if (Number.isNaN(start)) start = 0
+        if (Number.isNaN(end) || end >= total) end = total - 1
+        if (start > end || start >= total) {
+          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
+        }
+        return new Response(toWeb(start, end), {
+          status: 206,
+          headers: {
+            'Content-Type': contentType,
+            'Content-Range': `bytes ${start}-${end}/${total}`,
+            'Accept-Ranges': 'bytes',
+            'Content-Length': String(end - start + 1),
+            ...appOriginCors,
+          },
+        })
+      }
+
+      return new Response(toWeb(), {
+        status: 200,
+        headers: {
+          'Content-Type': contentType,
+          'Accept-Ranges': 'bytes',
+          'Content-Length': String(total),
+          ...appOriginCors,
+        },
+      })
+    } catch (err) {
+      console.error('[lumia-media] stream failed', err)
+      return new Response('Error', { status: 500 })
+    }
+  })
+
   const startHidden = wasLaunchedAtStartup()
   mainWindow = createMainWindow(startHidden)
   labelWebContents(mainWindow.webContents, 'main')
@@ -3060,89 +3150,6 @@ app.whenReady().then(async () => {
     const picks: ThemePicks = { ...getThemePicks(), [field]: hex }
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.webContents.send('theme:changed', { picks })
     applyThemeChrome(savedThemeMode(), picks)
-  })
-
-  // Stream a local recording into <video> with Range support, instead of the
-  // renderer reading the entire file over IPC and holding it as a Blob (a
-  // multi-hundred-MB recording would OOM both processes). The URL shape is
-  // `lumia-media://stream/?path=<encodeURIComponent(absPath)>`.
-  //
-  // Range is handled explicitly: <video> seeks by re-requesting a byte range,
-  // and the response MUST be 206 with Content-Range / Accept-Ranges or the
-  // scrubber is dead. (net.fetch of a file:// URL does not forward the Range
-  // header, so seeking silently fell back to a full-file 200 — no seeking.)
-  protocol.handle('lumia-media', async (request) => {
-    try {
-      const reqUrl = new URL(request.url)
-      const filePath = reqUrl.searchParams.get('path')
-      if (!filePath) return new Response('Missing path', { status: 400 })
-      const normalized = resolve(normalize(filePath))
-      // Same sandbox as file:read (the home directory and the save
-      // folders, capture-folder.ts) — never serve arbitrary disk paths.
-      if (!isAllowedPath(normalized)) {
-        // A refused path is a bug signal (e.g. a profile dir outside the home
-        // directory), not a normal miss - say so instead of failing silently.
-        console.warn('[lumia-media] refused path outside the home directory and save folders:', normalized)
-        return new Response('Forbidden', { status: 403 })
-      }
-
-      const total = (await stat(normalized)).size
-      const ext = extname(normalized).toLowerCase()
-      const contentType =
-        ext === '.mp4' ? 'video/mp4' :
-        ext === '.webm' ? 'video/webm' :
-        ext === '.jpg' || ext === '.jpeg' ? 'image/jpeg' :
-        ext === '.png' ? 'image/png' :
-        ext === '.webp' ? 'image/webp' :
-        'application/octet-stream'
-
-      const toWeb = (start?: number, end?: number) =>
-        Readable.toWeb(createReadStream(normalized, { start, end })) as unknown as ReadableStream<Uint8Array>
-
-      // CORS only for Lumia's own pages (dev server, packaged file://), so a
-      // crossOrigin <video> can be drawn to a canvas and exported (thumbnail
-      // grabs) while other origins, e.g. the OAuth window, still can't read files.
-      const origin = request.headers.get('origin')
-      const appOriginCors: Record<string, string> =
-        origin && (origin === 'null' || origin === 'file://' || /^http:\/\/localhost:\d+$/.test(origin))
-          ? { 'Access-Control-Allow-Origin': origin }
-          : {}
-
-      const rangeHeader = request.headers.get('range')
-      const m = rangeHeader ? /^bytes=(\d*)-(\d*)$/.exec(rangeHeader.trim()) : null
-      if (m && total > 0) {
-        let start = m[1] ? parseInt(m[1], 10) : 0
-        let end = m[2] ? parseInt(m[2], 10) : total - 1
-        if (Number.isNaN(start)) start = 0
-        if (Number.isNaN(end) || end >= total) end = total - 1
-        if (start > end || start >= total) {
-          return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${total}` } })
-        }
-        return new Response(toWeb(start, end), {
-          status: 206,
-          headers: {
-            'Content-Type': contentType,
-            'Content-Range': `bytes ${start}-${end}/${total}`,
-            'Accept-Ranges': 'bytes',
-            'Content-Length': String(end - start + 1),
-            ...appOriginCors,
-          },
-        })
-      }
-
-      return new Response(toWeb(), {
-        status: 200,
-        headers: {
-          'Content-Type': contentType,
-          'Accept-Ranges': 'bytes',
-          'Content-Length': String(total),
-          ...appOriginCors,
-        },
-      })
-    } catch (err) {
-      console.error('[lumia-media] stream failed', err)
-      return new Response('Error', { status: 500 })
-    }
   })
 
   app.on('activate', () => {
