@@ -63,7 +63,7 @@ export function cleanError(err: unknown): string | undefined {
   return raw.replace(/^Error invoking remote method '[^']*': /, '').replace(/^(\w*Error): /, '').trim() || undefined
 }
 
-export function toast(message: string, opts: { kind?: ToastKind; icon?: string; detail?: unknown; duration?: number; action?: ReactNode; onClose?: () => void; closeLabel?: string; closeAria?: string } = {}): void {
+export function toast(message: string, opts: { kind?: ToastKind; icon?: string; detail?: unknown; duration?: number; action?: ReactNode; onClose?: () => void; closeLabel?: string; closeAria?: string } = {}): number {
   const kind = opts.kind ?? 'success'
   const detail = cleanError(opts.detail)
   current = { id: nextId++, kind, message, icon: opts.icon ?? DEFAULT_ICON[kind], detail: detail && detail !== message ? detail : undefined, action: opts.action, onClose: opts.onClose, closeLabel: opts.closeLabel, closeAria: opts.closeAria }
@@ -73,6 +73,16 @@ export function toast(message: string, opts: { kind?: ToastKind; icon?: string; 
   // reason stays a little longer so the reason can be read.
   const ms = opts.duration ?? (kind === 'progress' ? 0 : current.detail ? 4000 : 2500)
   if (ms > 0) timer = setTimeout(dismissToast, ms)
+  emit()
+  return current.id
+}
+
+/** New text for the toast `id` while it's still the one showing, in place:
+ *  same toast, no new slide-in (a count like "Trimming (3 of 8)",
+ *  2026-12-02). Nothing when another toast has replaced it. */
+export function updateToast(id: number, message: string): void {
+  if (!current || current.id !== id) return
+  current = { ...current, message }
   emit()
 }
 

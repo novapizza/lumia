@@ -18,13 +18,14 @@ import { HistoryPanel } from '../../components/RecentImages'
 import { describeStep, packHistory, unpackHistory, type StepObject } from '../../lib/edit-steps'
 import { getEditorView, setEditorView, type EditorView } from '../../lib/editor-view'
 import { recordingFps } from '../../../shared/recording'
-import { normalizeEdit, addCutAt, cutAt, cutAtOrEdge, snapOutOfCut, silentCuts, autoThresholdByte, type Cut, type VideoEdit } from '../../../shared/video-cuts'
+import { normalizeEdit, keptPieces, addCutAt, cutAt, cutAtOrEdge, snapOutOfCut, autoThresholdByte, autoBase, autoCutEdit, keepAutoEdges, type AutoEdges, type EdgePins, type Cut, type VideoEdit } from '../../../shared/video-cuts'
+import { makeExactJob } from '../../lib/exact-cut'
 import { useLocalVideoUrl } from '../../hooks/useLocalVideoUrl'
 import { useFilmstrip } from '../../hooks/useFilmstrip'
 import VideoTrimBar, { MIN_TRIM_SELECTION_MS, useAutoHideControls, autoHideClass } from '../../components/VideoTrimBar'
 
 import { Icon } from '../../components/Icon'
-import { toast, toastError } from '../../lib/toast'
+import { toast, toastError, dismissToast, updateToast } from '../../lib/toast'
 import { AppBarControls, useAppBarClose } from '../../components/AppBarSlot'
 import { forgetClip } from '../../lib/dashboard-place'
 import { ICON_BUTTON, DANGER_ICON_BUTTON } from '../../components/button-classes'
@@ -328,12 +329,17 @@ export default function Editor() {
   // Stretches cut out of the selection, sorted (2026-11-30): pending like the
   // selection until Trim, seeded from the applied trim.
   const [cuts, setCuts] = useState<Cut[]>([])
+  // Where Auto cut found the trim's edges before moving them, and its line's
+  // level: a rerun rebuilds from the hand cuts and these (2026-12-02,
+  // design/AUTO-CUT-REDO.md). Saved with the trim.
+  const [autoEdges, setAutoEdges] = useState<AutoEdges | undefined>(undefined)
+  const [autoByte, setAutoByte] = useState<number | undefined>(undefined)
   // Auto cut mode (C, Jasper 2026-12-01): `base` is the edit when C turned it
   // on, `byte` the silence threshold (the clip's own at first, then where
   // the line over the waveform is dragged). While on, the silences at that
   // threshold are cuts on top of `base`, updated live. C again, Trim, Reset
   // or any edit by hand turns it off and keeps the cuts as they are.
-  const [autoCutMode, setAutoCutMode] = useState<{ base: VideoEdit; byte: number } | null>(null)
+  const [autoCutMode, setAutoCutMode] = useState<{ base: VideoEdit; byte: number; pins: EdgePins } | null>(null)
   useEffect(() => { setAutoCutMode(null) }, [historyId])
   // X's cut: the smallest the trim bar allows at its width (its handles).
   const minCutMsRef = useRef(0)
@@ -357,6 +363,8 @@ export default function Editor() {
       ? { start: Math.min(appliedTrim.startMs, durationMs), end: Math.min(appliedTrim.endMs, durationMs) }
       : { start: 0, end: durationMs })
     setCuts(appliedTrim?.cuts ?? [])
+    setAutoEdges(appliedTrim?.autoEdges)
+    setAutoByte(appliedTrim?.autoByte)
   }, [durationMs, appliedTrim])
   const onVideoDuration = (e: React.SyntheticEvent<HTMLVideoElement>) => {
     const d = e.currentTarget.duration
@@ -364,6 +372,10 @@ export default function Editor() {
   }
   const selIsFull = durationMs > 0 && sel.start <= 0 && sel.end >= durationMs && cuts.length === 0
   const cutsKey = (cs: Cut[] | undefined) => (cs ?? []).map(c => `${Math.round(c.startMs)}-${Math.round(c.endMs)}`).join(',')
+  // A trim cut on keyframes (before the exact cut, or a fallback) can be
+  // redone exactly: Trim stays enabled for it (2026-12-02). Not part of
+  // trimDirty, which tells Reset to snap the handles back.
+  const trimRedoable = !!appliedTrim && !appliedTrim.exact
   const trimDirty = durationMs > 0 && (appliedTrim
     ? Math.abs(sel.start - appliedTrim.startMs) > 1 || Math.abs(sel.end - Math.min(appliedTrim.endMs, durationMs)) > 1
       || cutsKey(cuts) !== cutsKey(appliedTrim.cuts)
@@ -811,6 +823,15 @@ export default function Editor() {
   // Only ids + numbers + a ≤480 px JPEG go to main; ffmpeg streams the cut
   // from disk to disk there. One trim at a time (buttons disabled while busy,
   // and main rejects overlapping requests).
+  // The exact cut's heads are made here, in the window (2026-12-02,
+  // design/EXACT-CUT.md); leaving the editor cancels them.
+  // Another file opening in this editor (a new capture, its notification)
+  // cancels too, and a trim that finishes after the switch doesn't touch the
+  // new file's view (code review, 2026-12-02).
+  const exactAbortRef = useRef<AbortController | null>(null)
+  const historyIdRef = useRef(historyId)
+  historyIdRef.current = historyId
+  useEffect(() => () => exactAbortRef.current?.abort(), [historyId])
   const applyTrim = useCallback(async () => {
     if (!historyId || trimBusy || durationMs <= 0) return
     setAutoCutMode(null)
@@ -821,9 +842,31 @@ export default function Editor() {
     try {
       videoRef.current?.pause()
       const thumb = await grabVideoFrame(videoSrc, { ms: selIsFull ? 0 : sel.start })
+      // Exact cut: re-encode each kept piece's start; any failure falls back
+      // to the keyframe cut, said in a toast at the end.
+      let exactJobId: string | undefined
+      if (!selIsFull) {
+        const pieces = keptPieces(normalizeEdit({ startMs: sel.start, endMs: sel.end, cuts }))
+        const ctrl = new AbortController()
+        exactAbortRef.current = ctrl
+        // One toast, its count changed in place.
+        const toastId = toast(`Trimming (0 of ${pieces.length})`, { kind: 'progress', icon: 'cut' })
+        const progress = (done: number, total: number) => updateToast(toastId, `Trimming (${done} of ${total})`)
+        try {
+          exactJobId = await makeExactJob(historyId, pieces, { signal: ctrl.signal, fps: recordingFps(videoFps), onProgress: progress })
+        } catch (err) {
+          if (!ctrl.signal.aborted) console.warn('[exact cut] falling back to the keyframe cut:', err)
+        } finally {
+          exactAbortRef.current = null
+        }
+        // Left the editor meanwhile: nothing is saved.
+        if (ctrl.signal.aborted) { dismissToast(); return }
+      }
       const res = selIsFull
         ? await window.electronAPI?.videoClearTrim(historyId, thumb)
-        : await window.electronAPI?.videoTrim(historyId, sel.start, sel.end, thumb, cuts)
+        : await window.electronAPI?.videoTrim(historyId, sel.start, sel.end, thumb, cuts, exactJobId, { autoEdges, autoByte })
+      if (historyIdRef.current !== historyId) return
+      const fellBack = !selIsFull && !!res?.ok && !('exact' in res && res.exact)
       if (!res?.ok) { toastError(selIsFull ? "Couldn't remove trim" : "Couldn't trim", res?.error); return }
       const trimmedFile = res.item?.annotatedFilePath
       setTrimmedPath(trimmedFile)
@@ -837,7 +880,8 @@ export default function Editor() {
         // into chat / Explorer / Finder without another click. A clipboard
         // failure doesn't undo the trim — just say so.
         const copy = await window.electronAPI?.videoCopyFile?.(trimmedFile).catch(() => undefined)
-        if (copy?.ok && copy.fallback !== 'text') toast('Trimmed and copied', { icon: 'content_copy' })
+        if (fellBack) toast('Cut to the nearest keyframe', { kind: 'warning', icon: 'cut' })
+        else if (copy?.ok && copy.fallback !== 'text') toast('Trimmed and copied', { icon: 'content_copy' })
         else toast("Trimmed, couldn't copy video", { kind: 'warning', icon: 'cut' })
       }
     } catch (err: any) {
@@ -845,7 +889,7 @@ export default function Editor() {
     } finally {
       setTrimBusy(false)
     }
-  }, [historyId, trimBusy, durationMs, sel, cuts, selIsFull, appliedTrim, videoSrc, seekVideo])
+  }, [historyId, trimBusy, durationMs, sel, cuts, selIsFull, appliedTrim, videoSrc, seekVideo, videoFps, autoEdges, autoByte])
 
   const resetTrim = useCallback(async () => {
     if (!historyId || trimBusy) return
@@ -857,6 +901,8 @@ export default function Editor() {
         ? { start: appliedTrim.startMs, end: Math.min(appliedTrim.endMs, durationMs) }
         : { start: 0, end: durationMs })
       setCuts(appliedTrim?.cuts ?? [])
+      setAutoEdges(appliedTrim?.autoEdges)
+      setAutoByte(appliedTrim?.autoByte)
       return
     }
     if (!appliedTrim) return
@@ -885,6 +931,12 @@ export default function Editor() {
     setSel({ start: e.startMs, end: e.endMs })
     setCuts(e.cuts)
   }, [])
+  // An edit by hand: an edge it moves is the user's from now on, so Auto
+  // cut forgets where it found that edge.
+  const setHandEdit = useCallback((next: VideoEdit) => {
+    setAutoEdges(prev => keepAutoEdges(prev, { startMs: sel.start, endMs: sel.end, cuts }, next))
+    setEdit(next)
+  }, [sel.start, sel.end, cuts, setEdit])
   const addCut = useCallback(() => {
     setAutoCutMode(null)
     const ms = Math.round(currentMsRef.current)
@@ -893,24 +945,32 @@ export default function Editor() {
     if (hit) { setCuts(cuts.filter(c => c !== hit)); return }
     const next = addCutAt({ startMs: sel.start, endMs: sel.end, cuts }, ms, minCutMsRef.current)
     if (!next) return
-    setEdit(next)
-  }, [cuts, sel.start, sel.end, setEdit])
-  const cutSilences = useCallback((base: VideoEdit, byte: number) => {
+    setHandEdit(next)
+  }, [cuts, sel.start, sel.end, setHandEdit])
+  const cutSilences = useCallback((base: VideoEdit, byte: number, pins: EdgePins) => {
     if (!levels) return
-    setEdit(normalizeEdit({ ...base, cuts: [...base.cuts, ...silentCuts(levels, base.startMs, base.endMs, byte)] }))
+    const r = autoCutEdit(base, levels, byte, pins)
+    setEdit(r.edit)
+    setAutoEdges(r.autoEdges)
+    setAutoByte(byte)
   }, [levels, setEdit])
+  // Run again (2026-12-02): from the hand cuts and the edges where Auto cut
+  // found them, the line where it was left; so a lower line gives cuts and
+  // edges back.
   const autoCut = useCallback(() => {
     if (autoCutMode) { setAutoCutMode(null); return }
     if (!levels) { toast('No sound levels to cut by', { kind: 'warning', icon: 'auto_cut' }); return }
-    const base = { startMs: sel.start, endMs: sel.end, cuts }
-    const byte = autoThresholdByte(levels, sel.start, sel.end)
-    setAutoCutMode({ base, byte })
-    cutSilences(base, byte)
-  }, [autoCutMode, levels, sel.start, sel.end, cuts, cutSilences])
+    const base = autoBase({ startMs: sel.start, endMs: sel.end, cuts }, autoEdges)
+    const byte = autoByte ?? autoThresholdByte(levels, base.startMs, base.endMs)
+    // Edges set by hand stay put (2026-12-02).
+    const pins: EdgePins = { ...(autoEdges?.startPinned ? { startPinned: true } : {}), ...(autoEdges?.endPinned ? { endPinned: true } : {}) }
+    setAutoCutMode({ base, byte, pins })
+    cutSilences(base, byte, pins)
+  }, [autoCutMode, levels, sel.start, sel.end, cuts, cutSilences, autoEdges, autoByte])
   const setAutoCutByte = useCallback((byte: number) => {
     if (!autoCutMode) return
     setAutoCutMode({ ...autoCutMode, byte })
-    cutSilences(autoCutMode.base, byte)
+    cutSilences(autoCutMode.base, byte, autoCutMode.pins)
   }, [autoCutMode, cutSilences])
 
   // D / F set the selection edge at the playhead; Space plays/pauses (skipped
@@ -937,10 +997,10 @@ export default function Editor() {
         e.preventDefault()
       } else if (hit('trimStart')) {
         e.preventDefault()
-        setEdit(normalizeEdit({ startMs: Math.max(0, Math.min(now, sel.end - MIN_TRIM_SELECTION_MS)), endMs: sel.end, cuts }))
+        setHandEdit(normalizeEdit({ startMs: Math.max(0, Math.min(now, sel.end - MIN_TRIM_SELECTION_MS)), endMs: sel.end, cuts }))
       } else if (hit('trimEnd')) {
         e.preventDefault()
-        setEdit(normalizeEdit({ startMs: sel.start, endMs: Math.min(durationMs, Math.max(now, sel.start + MIN_TRIM_SELECTION_MS)), cuts }))
+        setHandEdit(normalizeEdit({ startMs: sel.start, endMs: Math.min(durationMs, Math.max(now, sel.start + MIN_TRIM_SELECTION_MS)), cuts }))
       } else if (hit('addCut')) {
         e.preventDefault()
         addCut()
@@ -966,7 +1026,7 @@ export default function Editor() {
     }
     window.addEventListener('keydown', onKey, true)
     return () => window.removeEventListener('keydown', onKey, true)
-  }, [isVideo, historyId, durationMs, trimBusy, seekVideo, sel.start, sel.end, cuts, frameMs, setEdit, addCut, autoCut, autoCutMode, hasAudio, toggleMute])
+  }, [isVideo, historyId, durationMs, trimBusy, seekVideo, sel.start, sel.end, cuts, frameMs, setEdit, setHandEdit, addCut, autoCut, autoCutMode, hasAudio, toggleMute])
 
   // Debounce timer for auto-saving annotation JSON as the user draws. Full
   // saves (with the flattened PNG sidecar + fresh thumbnail) happen on every
@@ -1719,7 +1779,11 @@ export default function Editor() {
           startMs={sel.start}
           endMs={sel.end}
           cuts={cuts}
-          onChange={(start, end) => { setAutoCutMode(null); setSel({ start, end }) }}
+          onChange={(start, end) => {
+            setAutoCutMode(null)
+            setAutoEdges(prev => keepAutoEdges(prev, { startMs: sel.start, endMs: sel.end, cuts }, { startMs: start, endMs: end, cuts }))
+            setSel({ start, end })
+          }}
           onCutsChange={c => { setAutoCutMode(null); setCuts(c) }}
           autoCutByte={autoCutMode?.byte ?? null}
           onAutoCutByte={setAutoCutByte}
@@ -1731,11 +1795,11 @@ export default function Editor() {
           onMinCutMs={onMinCutMs}
           onSeek={seekVideo}
           onPreview={previewFrame}
-          dirty={trimDirty}
+          dirty={trimDirty || trimRedoable}
           hasAppliedTrim={!!appliedTrim}
           snappedMs={appliedTrim ? appliedTrim.startMs - appliedTrim.actualStartMs : 0}
           busy={trimBusy}
-          disabled={!!actionBusy}
+          disabled={!!actionBusy || trimBusy}
           onApply={applyTrim}
           onReset={resetTrim}
           playing={playing}

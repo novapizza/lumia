@@ -1,6 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { THUMBNAIL_WIDTH } from '../../lib/video-frame'
-import { RECORDING_FPS } from '../../../shared/recording'
+import { RECORDING_FPS, computeVideoBitrate } from '../../../shared/recording'
 import { TileSampler, RecordedClock } from '../../lib/filmstrip'
 import { bandLevels, MIC_FFT_SIZE, MIC_SMOOTHING, MIC_READ_MS } from '../../../shared/mic-bands'
 import { LevelSampler, peakDb, LEVEL_SLOT_MS } from '../../../shared/audio-levels'
@@ -25,22 +25,17 @@ interface RecordingTarget {
 // bitrate for frames that never arrived). It goes onto the recording's
 // history row with the save, and the video editor steps by it.
 const TARGET_FPS = RECORDING_FPS
-// Bits-per-pixel-per-frame quality factor. The previous 0.25 @ 60 fps asked
-// for ~28 Mbps on a 1932×970 region and produced ~250 MB per 2 min of
-// mostly-static UI. 0.08 @ 30 fps puts 1920×1080 at ≈5 Mbps and 2560×1440 at
-// ≈8.8 Mbps; text stays legible because the track is hinted as 'detail'
-// (see buildOutputStream). The MediaRecorder default (~2.5 Mbps regardless of
-// resolution) is still too low for high-DPI UI text, hence the explicit value.
-const VIDEO_QUALITY_FACTOR = 0.08
-// Hard ceiling so 4K/5K screens don't ask for more than screen content needs.
-const VIDEO_BITRATE_CAP = 12_000_000
-const VIDEO_BITRATE_FLOOR = 2_000_000
+// The video bitrate: computeVideoBitrate in shared/recording.ts (the exact
+// cut's re-encoded heads use it too, 2026-12-02).
 const AUDIO_BITRATE = 192_000
-/** Keyframe spacing requested from MediaRecorder: bounds trim snapping (see
- *  onBegin). 500 since 2026-12-01 (cuts: every kept piece starts on one;
- *  1000 before; 250 made files ~62% bigger, 500 ~26%: design/VIDEO-EDITOR.md
- *  › Measuring the keyframes). */
-const KEYFRAME_INTERVAL_MS = 500
+/** Keyframe spacing requested from MediaRecorder. 1000 again since
+ *  2026-12-02 (Jasper): the exact cut re-encodes each kept piece's start up
+ *  to the next keyframe (design/EXACT-CUT.md), so spacing no longer sets the
+ *  trim's precision, only how much is re-encoded per cut (up to ~1.1 s) and
+ *  how far a seek decodes. 500 on 2026-12-01 (~26% bigger files, estimated),
+ *  250 tried (~62%): design/VIDEO-EDITOR.md › Measuring the keyframes. Past
+ *  ~3.9 s, EXTRACT_REACH_MS (shared/exact-cut.ts) must grow with it. */
+const KEYFRAME_INTERVAL_MS = 1000
 // Region/window crops smaller than this (long-side, physical px) get
 // uniformly upscaled to this baseline at draw time. Two reasons:
 //   1. Players viewing the recording at full-screen or in the editor pane
@@ -72,10 +67,6 @@ function pickMimeType(): string {
   return 'video/webm'
 }
 
-function computeVideoBitrate(width: number, height: number, fps: number): number {
-  const raw = Math.round(width * height * fps * VIDEO_QUALITY_FACTOR)
-  return Math.max(VIDEO_BITRATE_FLOOR, Math.min(VIDEO_BITRATE_CAP, raw))
-}
 
 /** Headless renderer that owns the MediaRecorder. No user-facing UI — the
  *  toolbar (separate window) issues commands via main-process IPC. */
@@ -299,10 +290,10 @@ export default function RecorderHost() {
         // the target, so the budget goes to scrolls and animations. Chromium's
         // default is already variable; set explicitly so it can't drift.
         videoBitrateMode: 'variable',
-        // A keyframe every second keeps the lossless trim (ffmpeg -c copy,
-        // which can only start a clip on a keyframe) accurate to ~1 s.
-        // Chromium's default can space keyframes very far apart. Not in TS's
-        // DOM lib yet; browsers that don't know it ignore it.
+        // A keyframe every KEYFRAME_INTERVAL_MS: the exact cut re-encodes up
+        // to the next one, and a fallback trim snaps to one. Chromium's
+        // default can space keyframes very far apart. Not in TS's DOM lib
+        // yet; browsers that don't know it ignore it.
         videoKeyFrameIntervalDuration: KEYFRAME_INTERVAL_MS,
         ...(hasAudio ? { audioBitsPerSecond: AUDIO_BITRATE } : {}),
       }

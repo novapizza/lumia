@@ -6,18 +6,35 @@
  *  kept is the pieces between them. Main cuts each piece losslessly (it can
  *  only start on a keyframe, every 0.5 s) and joins them. */
 
-export interface Cut { startMs: number; endMs: number }
+/** A stretch taken out. `auto`: Auto cut made it (2026-12-02); a rerun
+ *  rebuilds those and keeps the others (design/AUTO-CUT-REDO.md). */
+export interface Cut {
+  startMs: number
+  endMs: number
+  auto?: true
+  /** A side whose handle the user dragged (2026-12-02): Auto cut leaves the
+   *  silence against it alone instead of merging it into the cut. */
+  pinStart?: true
+  pinEnd?: true
+}
+/** Where Auto cut found the trim's edges before it moved them, and the hand
+ *  cuts the move swallowed (beyond the new edge), so a rerun puts both back
+ *  (code review, 2026-12-02). */
+export interface AutoEdges extends EdgePins { startMs?: number; endMs?: number; startCuts?: Cut[]; endCuts?: Cut[] }
+/** Edges the user set by hand (Jasper, 2026-12-02): Auto cut never moves
+ *  them, and leaves silence right against them alone. */
+export interface EdgePins { startPinned?: true; endPinned?: true }
 export interface VideoEdit { startMs: number; endMs: number; cuts: Cut[] }
 
 /** Shortest kept piece between or beside cuts: 0.25 s (2026-11-30; 0.5 s
  *  first). The whole trim stays at least 0.5 s (MIN_TRIM_SELECTION_MS in the
  *  trim bar, MIN_TRIM_MS in main). */
 export const MIN_PIECE_MS = 250
-/** Shortest cut: a cut's two handles stay at least 0.5 s apart, and X makes
- *  cuts this long (Jasper, 2026-11-30; 0.25 s, then 1 s, then this). Shorter
- *  ones are dropped, so Auto cut takes silences of 1 s or more (with its
- *  padding), which is SILENCE_MIN_MS. */
-export const MIN_CUT_MS = 500
+/** Shortest cut, one minimum for every cut (Jasper, 2026-12-01): X makes
+ *  cuts this long, a dragged cut handle keeps this far from the other, Auto
+ *  cut makes them from pauses of SILENCE_MIN_MS less its padding, normalizeEdit
+ *  drops shorter ones. History: 0.25 s, 1 s, 0.5 s (2026-11-30), this. */
+export const MIN_CUT_MS = 250
 /** A level in dBFS as a byte on shared/audio-levels.ts' scale
  *  (-50 dB = 0, 0 dB = 255). */
 export function silenceByte(db: number): number {
@@ -38,22 +55,31 @@ export const AUTO_DB_MAX = -25
  *  2026-12-01; -40 first). */
 const AUTO_FALLBACK_DB = -30
 const AUTO_MIN_GAP_DB = 10
-/** ...for at least 1 s... */
-export const SILENCE_MIN_MS = 1000
-/** ...keeping 0.25 s of it next to the sound on each side. */
-export const SILENCE_PAD_MS = 250
+/** ...for at least 0.5 s (Jasper, 2026-12-01; 1 s before)... */
+export const SILENCE_MIN_MS = 500
+/** ...keeping 0.1 s of it next to the sound on each side (Jasper,
+ *  2026-12-01, a try; 0.25 s before, 0.05 s tried). */
+export const SILENCE_PAD_MS = 100
 /** One level per 50 ms (audio-levels' LEVEL_SLOT_MS). */
 const SLOT_MS = 50
+/** A blip as long as the padding (in slots, at least one) inside a silence
+ *  doesn't split it: a click or a breath a hair over the line broke a 1.08 s
+ *  pause into two too short to cut (2026-12-01). Never longer than the
+ *  padding, so speech starting right after a blip is never cut into. */
+export const SILENCE_BLIP_SLOTS = Math.max(1, Math.floor(SILENCE_PAD_MS / SLOT_MS))
 
 /** The edit made tidy: cuts inside the trim, sorted, overlapping ones and
  *  ones closer than MIN_PIECE_MS merged, a cut within MIN_PIECE_MS of the
- *  start or end moved into that edge, then too-short ones dropped. An edit
+ *  start or end moved into that edge, then ones under MIN_CUT_MS dropped. An edit
  *  whose cuts would leave nothing keeps its trim without the cuts. */
 export function normalizeEdit(e: VideoEdit): VideoEdit {
   let startMs = Math.round(e.startMs)
   let endMs = Math.round(e.endMs)
   const clamped = e.cuts
-    .map(c => ({ startMs: Math.max(startMs, Math.round(c.startMs)), endMs: Math.min(endMs, Math.round(c.endMs)) }))
+    .map((c): Cut => ({
+      startMs: Math.max(startMs, Math.round(c.startMs)), endMs: Math.min(endMs, Math.round(c.endMs)),
+      ...(c.auto ? { auto: true as const } : {}), ...(c.pinStart ? { pinStart: true as const } : {}), ...(c.pinEnd ? { pinEnd: true as const } : {}),
+    }))
     .filter(c => c.endMs > c.startMs)
     .sort((a, b) => a.startMs - b.startMs)
   // Join first, then drop what's still too short: a short cut beside others
@@ -61,8 +87,16 @@ export function normalizeEdit(e: VideoEdit): VideoEdit {
   let cuts: Cut[] = []
   for (const c of clamped) {
     const last = cuts[cuts.length - 1]
-    if (last && c.startMs - last.endMs < MIN_PIECE_MS) last.endMs = Math.max(last.endMs, c.endMs)
-    else cuts.push({ ...c })
+    if (last && c.startMs - last.endMs < MIN_PIECE_MS) {
+      // The merged cut ends where the later-ending part does, with its pin.
+      if (c.endMs > last.endMs) {
+        last.endMs = c.endMs
+        if (c.pinEnd) last.pinEnd = true
+        else delete last.pinEnd
+      } else if (c.endMs === last.endMs && c.pinEnd) last.pinEnd = true
+      // Marked only when every part was Auto cut's: hand work stays hand work.
+      if (!c.auto) delete last.auto
+    } else cuts.push({ ...c })
   }
   while (cuts.length && cuts[0].startMs - startMs < MIN_PIECE_MS) startMs = cuts.shift()!.endMs
   while (cuts.length && endMs - cuts[cuts.length - 1].endMs < MIN_PIECE_MS) endMs = cuts.pop()!.startMs
@@ -199,7 +233,13 @@ export function silentCuts(levels: Uint8Array, startMs: number, endMs: number, m
   for (let i = 0; i < levels.length; i++) {
     const quiet = levels[i] <= maxByte
     if (quiet && runFrom < 0) runFrom = i
-    else if (!quiet && runFrom >= 0) close(i * SLOT_MS)
+    else if (!quiet && runFrom >= 0) {
+      // A short blip with silence after it: the silence goes on.
+      let j = i
+      while (j < levels.length && j - i <= SILENCE_BLIP_SLOTS && levels[j] > maxByte) j++
+      if (j < levels.length && j - i <= SILENCE_BLIP_SLOTS) { i = j; continue }
+      close(i * SLOT_MS)
+    }
   }
   // The recorder's levels can stop a little before the file does (22 ms on
   // a real clip, 2026-12-01): a silence still open where they end reaches
@@ -210,4 +250,53 @@ export function silentCuts(levels: Uint8Array, startMs: number, endMs: number, m
     close(endMs - dataEnd < MIN_PIECE_MS ? Math.max(endMs, dataEnd) : dataEnd)
   }
   return out
+}
+
+/** What Auto cut starts from when it runs again: the hand cuts only, and the
+ *  edges where they were before Auto cut moved them. */
+export function autoBase(e: VideoEdit, edges?: AutoEdges): VideoEdit {
+  return {
+    startMs: edges?.startMs ?? e.startMs,
+    endMs: edges?.endMs ?? e.endMs,
+    cuts: [...(edges?.startCuts ?? []), ...e.cuts.filter(c => !c.auto), ...(edges?.endCuts ?? [])],
+  }
+}
+
+/** Auto cut on `base` at the line `byte`: its silences marked and added, the
+ *  edit tidied; `autoEdges` holds base's edge for each side that moved. */
+export function autoCutEdit(base: VideoEdit, levels: Uint8Array, byte: number, pins: EdgePins = {}): { edit: VideoEdit; autoEdges?: AutoEdges } {
+  // A silence that would move a pinned edge, or merge into a cut's pinned
+  // side (within a piece of it), stays.
+  const touchesPin = (c: Cut) => base.cuts.some(h =>
+    (h.pinStart && c.startMs < h.startMs && c.endMs > h.startMs - MIN_PIECE_MS) ||
+    (h.pinEnd && c.endMs > h.endMs && c.startMs < h.endMs + MIN_PIECE_MS))
+  const found = silentCuts(levels, base.startMs, base.endMs, byte)
+    .filter(c => !(pins.startPinned && c.startMs - base.startMs < MIN_PIECE_MS) && !(pins.endPinned && base.endMs - c.endMs < MIN_PIECE_MS))
+    .filter(c => !touchesPin(c))
+    .map(c => ({ ...c, auto: true as const }))
+  const edit = normalizeEdit({ ...base, cuts: [...base.cuts, ...found] })
+  // Hand cuts the moved edges swallowed lie wholly outside the new trim.
+  const swallowed = (keep: (c: Cut) => boolean) => base.cuts.filter(c => !c.auto && keep(c)).map(c => ({ startMs: c.startMs, endMs: c.endMs }))
+  const startCuts = swallowed(c => c.endMs <= edit.startMs)
+  const endCuts = swallowed(c => c.startMs >= edit.endMs)
+  const autoEdges: AutoEdges = {
+    ...(pins.startPinned ? { startPinned: true as const } : edit.startMs !== Math.round(base.startMs) ? { startMs: Math.round(base.startMs), ...(startCuts.length ? { startCuts } : {}) } : {}),
+    ...(pins.endPinned ? { endPinned: true as const } : edit.endMs !== Math.round(base.endMs) ? { endMs: Math.round(base.endMs), ...(endCuts.length ? { endCuts } : {}) } : {}),
+  }
+  return { edit, ...(Object.keys(autoEdges).length ? { autoEdges } : {}) }
+}
+
+/** After a hand edit: a side whose edge moved keeps no remembered place and
+ *  is pinned (the new place is the user's); the other side stays as it was.
+ *  Undefined when nothing is left. */
+export function keepAutoEdges(edges: AutoEdges | undefined, before: VideoEdit, after: VideoEdit): AutoEdges | undefined {
+  const e = edges ?? {}
+  const side = (moved: boolean, at?: number, cuts?: Cut[], pinned?: true, key: 'start' | 'end' = 'start'): AutoEdges =>
+    moved ? { [`${key}Pinned`]: true }
+      : { ...(at !== undefined ? { [`${key}Ms`]: at, ...(cuts ? { [`${key}Cuts`]: cuts } : {}) } : {}), ...(pinned ? { [`${key}Pinned`]: true } : {}) }
+  const kept: AutoEdges = {
+    ...side(before.startMs !== after.startMs, e.startMs, e.startCuts, e.startPinned, 'start'),
+    ...side(before.endMs !== after.endMs, e.endMs, e.endCuts, e.endPinned, 'end'),
+  }
+  return Object.keys(kept).length ? kept : undefined
 }

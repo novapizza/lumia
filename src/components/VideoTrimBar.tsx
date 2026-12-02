@@ -6,6 +6,7 @@ import { OnStrip } from './OnStrip'
 import { paintStrip, type StripSprite } from '../lib/filmstrip-build'
 import { paintWaveform, WAVEFORM_BAND_PX } from '../lib/waveform-paint'
 import { removePiece, snapOutOfCut, byteToDb, MIN_CUT_MS, MIN_PIECE_MS, type Cut } from '../../shared/video-cuts'
+import { fullView, clampView, isZoomed, zoomAt, panBy, follow, visiblePart, maxZoomSpanMs, type View } from '../lib/filmstrip-zoom'
 /** Format ms as m:ss.cc. Every time in the bar uses it: hundredths so a
  *  single-frame step (≈33 ms at the recorder's 30 fps) visibly changes the readout. */
 export function formatPlayheadTime(ms: number): string {
@@ -32,13 +33,30 @@ const TRACK_HEIGHT_PX = 60
 /** Landing bracket: 12px wide, 2px taller than the track at each end. */
 const BRACKET_W = 12
 const BRACKET_H = TRACK_HEIGHT_PX + 4
-/** A cut's handles: half the trim handles' 12px (Jasper, 2026-11-30). */
-const CUT_HANDLE_W = 6
+/** A cut's handles: 4px (Jasper, 2026-12-02; half the trim handles' 12px,
+ *  6px, from 2026-11-30). */
+const CUT_HANDLE_W = 4
+/** A cut narrower on screen than its two handles (Auto cut's can be, down
+ *  to MIN_CUT_MS) gets narrower handles, half its width each, so they never
+ *  overlap; at least this wide, so they stay visible and grabbable
+ *  (2026-12-01). Zooming in gives them their full width back. */
+const CUT_HANDLE_MIN_W = 2
 /** The Cmd delete button's hot zone keeps it this long after leaving the
  *  piece (2026-11-30). */
 const HOT_ZONE_MS = 1000
 /** Gap from the strip's top to the delete button's bottom (its pb-[13px]). */
 const HOT_ZONE_BUTTON_BOTTOM = 13
+/** Zoom (2026-12-01, design/FILMSTRIP-ZOOM.md): a handle dragged past the
+ *  strip's end scrolls the view, at the Dashboard's drag-select speeds (the
+ *  step grows over EDGE px past the end, up to MAX_SCROLL_STEP a frame). */
+const EDGE = 48
+const MAX_SCROLL_STEP = 24
+/** Zoom per wheel pixel: a mouse notch (~100px) about 1.2x; a trackpad
+ *  pinch (Ctrl wheel on macOS) sends small steps, so it gets more each. */
+const ZOOM_PER_PX = 0.002
+const ZOOM_PER_PX_PINCH = 0.01
+/** The ⌘ trash stays hidden this long after the last zoom step. */
+const WHEEL_ZOOM_SETTLE_MS = 300
 // The video editor's keys (Editor.tsx handles them) are in
 // src/lib/editor-keys.ts and changeable in Settings › Hotkeys (2026-11-24).
 
@@ -144,7 +162,21 @@ function TrimTrack({
   /** Where in the handle it was grabbed (ms from the handle's edge), so the
    *  handle doesn't jump to put its edge under the cursor. */
   const grabOffsetRef = useRef(0)
-  const pct = (ms: number) => (durationMs > 0 ? (ms / durationMs) * 100 : 0)
+  /** The pointer's x during a drag, for the edge scroll. */
+  const lastXRef = useRef(0)
+  /** A dragged cut's width when the drag started: its floor never goes
+   *  above it, so pressing a cut made zoomed in, or a short one from Auto
+   *  cut, doesn't widen it (2026-12-01). */
+  const cutFloorRef = useRef(Infinity)
+  // The stretch of the clip the bar shows (zoom, 2026-12-01): the whole clip
+  // until ⌘-scroll zooms in. Every clip opens zoomed out.
+  const [view, setView] = useState<View>(() => fullView(durationMs))
+  useLayoutEffect(() => { setView(fullView(durationMs)) }, [durationMs])
+  const viewEndMs = view.startMs + view.spanMs
+  const zoomed = isZoomed(view, durationMs)
+  const pct = (ms: number) => (view.spanMs > 0 ? ((ms - view.startMs) / view.spanMs) * 100 : 0)
+  const pctIn = (ms: number) => Math.min(100, Math.max(0, pct(ms)))
+  const inView = (ms: number) => ms >= view.startMs - 0.5 && ms <= viewEndMs + 0.5
 
   // The filmstrip is drawn from the recording's saved strip (2026-11-27; it
   // used to decode every frame again at each open, one seek per tile, and
@@ -166,16 +198,19 @@ function TrimTrack({
     const canvas = filmstripRef.current
     if (!canvas) return
     if (!filmstrip || trackWidth <= 0) { canvas.width = 0; canvas.height = 0; return }
-    paintStrip(canvas, filmstrip, trackWidth, TRACK_HEIGHT_PX)
-  }, [filmstrip, trackWidth])
+    paintStrip(canvas, filmstrip, trackWidth, TRACK_HEIGHT_PX, { v: view, durationMs })
+  }, [filmstrip, trackWidth, view, durationMs])
+  // Zoomed in fully, one waveform bar per level slot; a resize changes that.
+  const minSpanMs = maxZoomSpanMs(trackWidth)
+  useLayoutEffect(() => { setView(v => clampView(v, durationMs, minSpanMs)) }, [durationMs, minSpanMs])
   // The waveform over the strip's bottom (2026-11-30): while unmuted, at
   // every width like the strip; gone at once on mute (no animation).
   const waveformRef = useRef<HTMLCanvasElement | null>(null)
   useLayoutEffect(() => {
     const canvas = waveformRef.current
     if (!canvas) return
-    paintWaveform(canvas, showLevels ? levels : null, trackWidth, TRACK_HEIGHT_PX)
-  }, [levels, showLevels, trackWidth])
+    paintWaveform(canvas, showLevels ? levels : null, trackWidth, TRACK_HEIGHT_PX, { v: view, durationMs })
+  }, [levels, showLevels, trackWidth, view, durationMs])
 
   // Cmd (Ctrl on Windows) held: every kept piece shows a delete button above
   // it, when there's more than one (Jasper, 2026-11-30). Read from every key and pointer event, like the
@@ -203,8 +238,15 @@ function TrimTrack({
     const el = trackRef.current
     if (!el || durationMs <= 0) return 0
     const r = el.getBoundingClientRect()
-    return Math.round(((clientX - r.left) / r.width) * durationMs)
-  }, [durationMs])
+    return Math.round(view.startMs + ((clientX - r.left) / r.width) * view.spanMs)
+  }, [durationMs, view])
+  // Zoomed, a drag stays inside the view: past the strip's end the view
+  // scrolls instead (the edge scroll below), so the dragged handle never
+  // leaves the strip (it would unmount and drop the drag).
+  const dragMsAt = (clientX: number) => {
+    const ms = msAt(clientX) - grabOffsetRef.current
+    return zoomed ? Math.min(viewEndMs, Math.max(view.startMs, ms)) : ms
+  }
 
   // The playhead never leaves the selection. A handle leaves it where it is
   // and only pushes it along when it runs into it; dragging the handle back
@@ -214,7 +256,8 @@ function TrimTrack({
   // With cuts (2026-11-30) every handle stays between its neighbours: a kept
   // piece at least MIN_PIECE_MS, a cut at least MIN_CUT_MS and as wide as its
   // two handles (12px), so the order start, cut, cut, …, end never changes.
-  const minCutMs = Math.max(MIN_CUT_MS, trackWidth > 0 ? (2 * CUT_HANDLE_W / trackWidth) * durationMs : 0)
+  // Zoomed, the width in view counts: X's smallest cut shrinks with it.
+  const minCutMs = Math.max(MIN_CUT_MS, trackWidth > 0 ? (2 * CUT_HANDLE_W / trackWidth) * view.spanMs : 0)
   useEffect(() => { onMinCutMs(Math.ceil(minCutMs)) }, [minCutMs, onMinCutMs])
   const applyDrag = useCallback((target: DragTarget, ms: number) => {
     if (target === 'start') {
@@ -233,13 +276,19 @@ function TrimTrack({
       const c = cuts[i]
       if (!c) return
       const next = cuts.slice()
+      const floor = Math.min(minCutMs, cutFloorRef.current)
       if (target[1] === 'a') {
         const lo = (cuts[i - 1]?.endMs ?? startMs) + MIN_PIECE_MS
-        next[i] = { startMs: Math.round(Math.max(lo, Math.min(ms, c.endMs - minCutMs))), endMs: c.endMs }
+        // Dragged by hand: the cut is the user's, this side pinned (Auto cut
+        // won't merge silence into it, 2026-12-02).
+        next[i] = { startMs: Math.round(Math.max(lo, Math.min(ms, c.endMs - floor))), endMs: c.endMs, pinStart: true, ...(c.pinEnd ? { pinEnd: true as const } : {}) }
       } else {
         const hi = (cuts[i + 1]?.startMs ?? endMs) - MIN_PIECE_MS
-        next[i] = { startMs: c.startMs, endMs: Math.round(Math.min(hi, Math.max(ms, c.startMs + minCutMs))) }
+        next[i] = { startMs: c.startMs, endMs: Math.round(Math.min(hi, Math.max(ms, c.startMs + floor))), ...(c.pinStart ? { pinStart: true as const } : {}), pinEnd: true }
       }
+      // A press that doesn't move the cut keeps it as it was (Auto cut's mark
+      // too: only a real drag makes it the user's, code review 2026-12-02).
+      if (next[i].startMs === c.startMs && next[i].endMs === c.endMs) next[i] = c
       onCutsChange(next)
       // Like a trim handle, a cut's handle pushes the playhead along when it
       // runs into it: the playhead never stands inside a cut.
@@ -247,6 +296,20 @@ function TrimTrack({
       if (currentMs > n.startMs && currentMs < n.endMs) onSeek(target[1] === 'a' ? n.startMs : n.endMs)
     }
   }, [startMs, endMs, cuts, minCutMs, durationMs, currentMs, onChange, onCutsChange, onSeek])
+  // How far a dragged target can go (the same limits applyDrag keeps), for
+  // the edge scroll: it stops where the handle stops.
+  const dragRange = (t: DragTarget): { lo: number; hi: number } | null => {
+    if (t === 'start') return { lo: 0, hi: cuts[0] ? cuts[0].startMs - MIN_PIECE_MS : endMs - MIN_TRIM_SELECTION_MS }
+    if (t === 'end') return { lo: cuts.length ? cuts[cuts.length - 1].endMs + MIN_PIECE_MS : startMs + MIN_TRIM_SELECTION_MS, hi: durationMs }
+    if (t === 'seek') return { lo: startMs, hi: endMs }
+    const i = Number(t.slice(2))
+    const c = cuts[i]
+    if (!c) return null
+    const floor = Math.min(minCutMs, cutFloorRef.current)
+    return t[1] === 'a'
+      ? { lo: (cuts[i - 1]?.endMs ?? startMs) + MIN_PIECE_MS, hi: c.endMs - floor }
+      : { lo: c.startMs + floor, hi: (cuts[i + 1]?.startMs ?? endMs) - MIN_PIECE_MS }
+  }
   const edgeMs = (t: DragTarget | null): number | null => {
     if (t === 'start') return startMs
     if (t === 'end') return endMs
@@ -275,10 +338,13 @@ function TrimTrack({
         if (i >= 0) target = ms - cuts[i].startMs <= cuts[i].endMs - ms ? `ca${i}` : `cb${i}`
       }
     }
+    const pressedCut = target.startsWith('c') ? cuts[Number(target.slice(2))] : undefined
+    cutFloorRef.current = pressedCut ? pressedCut.endMs - pressedCut.startMs : Infinity
     dragRef.current = target
     setDragging(target)
     try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId) } catch { /* ignore */ }
-    applyDrag(target, ms - grabOffsetRef.current)
+    lastXRef.current = e.clientX
+    applyDrag(target, dragMsAt(e.clientX))
   }
   const onPointerMove = (e: React.PointerEvent) => {
     if (!dragRef.current) return
@@ -286,7 +352,8 @@ function TrimTrack({
     // the release happens over a window drag region (title bar) or outside
     // the window. End the drag instead of following a cursor that let go.
     if ((e.buttons & 1) === 0) { dragRef.current = null; setDragging(null); return }
-    applyDrag(dragRef.current, msAt(e.clientX) - grabOffsetRef.current)
+    lastXRef.current = e.clientX
+    applyDrag(dragRef.current, dragMsAt(e.clientX))
   }
   const onPointerUp = () => { dragRef.current = null; setDragging(null) }
   // The video follows a dragged handle, and returns to the playhead after.
@@ -299,16 +366,107 @@ function TrimTrack({
     return () => window.removeEventListener('blur', end)
   }, [])
 
+  // The latest numbers for the listeners below, which outlive renders.
+  const wrapRef = useRef<HTMLDivElement | null>(null)
+  const latestRef = useRef({ view, durationMs, minSpanMs, trackWidth, applyDrag, dragRange })
+  latestRef.current = { view, durationMs, minSpanMs, trackWidth, applyDrag, dragRange }
+
+  // ⌘-scroll (Ctrl on Windows; a pinch is a Ctrl wheel too) zooms around the
+  // pointer; plain scroll pans while zoomed. A native listener: React's
+  // wheel handler is passive and can't keep the page from taking it.
+  const [wheelZooming, setWheelZooming] = useState(false)
+  useEffect(() => {
+    const el = wrapRef.current
+    if (!el) return
+    const mac = document.documentElement.classList.contains('mac')
+    let settle: ReturnType<typeof setTimeout> | undefined
+    const onWheel = (e: WheelEvent) => {
+      const { view: v, durationMs: d, minSpanMs: min, trackWidth: w } = latestRef.current
+      const track = trackRef.current
+      if (!track || d <= 0 || w <= 0) return
+      const unit = e.deltaMode === 1 ? 16 : 1 // lines, from some mice on Windows
+      if (mac ? e.metaKey || e.ctrlKey : e.ctrlKey) {
+        e.preventDefault()
+        const r = track.getBoundingClientRect()
+        const frac = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width))
+        const k = mac && e.ctrlKey && !e.metaKey ? ZOOM_PER_PX_PINCH : ZOOM_PER_PX
+        const factor = Math.exp(-e.deltaY * unit * k)
+        setView(cur => zoomAt(cur, cur.startMs + frac * cur.spanMs, factor, d, min))
+        setWheelZooming(true)
+        clearTimeout(settle)
+        settle = setTimeout(() => setWheelZooming(false), WHEEL_ZOOM_SETTLE_MS)
+        return
+      }
+      if (!isZoomed(v, d)) return
+      e.preventDefault()
+      const px = (Math.abs(e.deltaX) >= Math.abs(e.deltaY) ? e.deltaX : e.deltaY) * unit
+      setView(cur => panBy(cur, (px / w) * cur.spanMs, d))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => { el.removeEventListener('wheel', onWheel); clearTimeout(settle) }
+  }, [])
+
+  // The playhead leaving the view (playback, ←/→) takes the view along:
+  // forward it lands at the left edge, back at the right. Not during a drag.
+  // Playing counts as forward, so play from before the view jumps once.
+  const prevMsRef = useRef(currentMs)
+  useEffect(() => {
+    const forward = playing || currentMs >= prevMsRef.current
+    prevMsRef.current = currentMs
+    if (dragRef.current) return
+    setView(v => follow(v, currentMs, durationMs, forward))
+  }, [currentMs, durationMs, playing])
+
+  // A drag past the strip's end while zoomed scrolls the view, faster the
+  // further past, and keeps the dragged handle at the view's edge.
+  useEffect(() => {
+    if (dragging === null || !zoomed) return
+    let raf = 0
+    const tick = () => {
+      const track = trackRef.current
+      const { view: v, durationMs: d, trackWidth: w, applyDrag: apply, dragRange: rangeOf } = latestRef.current
+      const target = dragRef.current
+      const range = target ? rangeOf(target) : null
+      if (track && target && range && w > 0) {
+        const r = track.getBoundingClientRect()
+        // Where the dragged edge is, not the pointer: a handle at the view's
+        // edge is drawn past the strip, and grabbing it mustn't scroll.
+        const x = lastXRef.current - (grabOffsetRef.current / v.spanMs) * w
+        const past = x < r.left ? x - r.left : x > r.right ? x - r.right : 0
+        const viewEnd = v.startMs + v.spanMs
+        // Not past the handle's own limit: the view stops where it stops.
+        const room = past < 0 ? Math.max(0, v.startMs - range.lo) : Math.max(0, range.hi - viewEnd)
+        if (past !== 0 && room > 0) {
+          const stepMs = (Math.ceil(MAX_SCROLL_STEP * Math.min(1, Math.abs(past) / EDGE)) / w) * v.spanMs
+          const next = panBy(v, Math.sign(past) * Math.min(stepMs, room), d)
+          if (next.startMs !== v.startMs) {
+            latestRef.current = { ...latestRef.current, view: next }
+            setView(next)
+            apply(target, past < 0 ? next.startMs : next.startMs + next.spanMs)
+          }
+        }
+      }
+      raf = requestAnimationFrame(tick)
+    }
+    raf = requestAnimationFrame(tick)
+    return () => cancelAnimationFrame(raf)
+  }, [dragging, zoomed])
+
   // The strip's corners are rounded, except on a side whose handle has come
   // within its own width (12px) of that end: its straight inner edge would
   // leave a gap against the curve (2026-11-22).
-  const squareLeft = trackWidth > 0 && (pct(startMs) / 100) * trackWidth < BRACKET_W
-  const squareRight = trackWidth > 0 && (1 - pct(endMs) / 100) * trackWidth < BRACKET_W
+  // Zoomed, a side where the view doesn't reach the clip's real end is
+  // square too: the clip goes on past it (2026-12-01).
+  const squareLeft = trackWidth > 0 && (view.startMs > 0.5 || (pct(startMs) / 100) * trackWidth < BRACKET_W)
+  const squareRight = trackWidth > 0 && (viewEndMs < durationMs - 0.5 || (1 - pct(endMs) / 100) * trackWidth < BRACKET_W)
   const corners = `${squareLeft ? 'rounded-l-none' : 'rounded-l-md'} ${squareRight ? 'rounded-r-none' : 'rounded-r-md'}`
 
   // Hovering outside the selection previews where a click would put the
   // nearest handle. Hidden over the handles themselves and while dragging.
-  const [hoverMs, setHoverMs] = useState<number | null>(null)
+  // Kept as the pointer's x, so a pan or zoom under a resting pointer
+  // moves the time with it (2026-12-01).
+  const [hoverX, setHoverX] = useState<number | null>(null)
+  const hoverMs = hoverX === null ? null : msAt(hoverX)
   // The piece whose Cmd delete button shows (Jasper, 2026-11-30): the piece
   // under the pointer, its handles counting as the piece. Leaving it, the
   // hot zone (a trapezoid from the piece's outer handle edges up to the
@@ -325,14 +483,14 @@ function TrimTrack({
     if (target.closest?.('[data-piece-delete]')) { clearZone(); return }
     // In the hot zone: keep it for HOT_ZONE_MS from entering, then let go.
     if (target.closest?.('[data-piece-hotzone]')) {
-      setHoverMs(null)
+      setHoverX(null)
       if (!zoneTimerRef.current) zoneTimerRef.current = setTimeout(() => { zoneTimerRef.current = null; setShownPiece(null) }, HOT_ZONE_MS)
       return
     }
     clearZone()
     const overHandle = target.closest?.('[role="slider"]') as HTMLElement | null
     const ms = msAt(e.clientX)
-    setHoverMs(disabled || dragRef.current || overHandle ? null : ms)
+    setHoverX(disabled || dragRef.current || overHandle ? null : e.clientX)
     // A handle's piece: the trim start's is the first, a cut's start handle
     // ends piece i, its end handle starts piece i + 1, the trim end's is the last.
     const t = overHandle?.dataset.target
@@ -341,7 +499,7 @@ function TrimTrack({
       : pieces.findIndex(p => ms >= p.startMs && ms <= p.endMs)
     setShownPiece(piece === null || piece < 0 ? null : piece)
   }
-  const onTrackPointerLeave = () => { setHoverMs(null); clearZone(); setShownPiece(null) }
+  const onTrackPointerLeave = () => { setHoverX(null); clearZone(); setShownPiece(null) }
 
   // Kept pieces and every handle, start to end (2026-11-30).
   const pieces: Cut[] = []
@@ -350,11 +508,14 @@ function TrimTrack({
     for (const c of cuts) { pieces.push({ startMs: from, endMs: c.startMs }); from = c.endMs }
     pieces.push({ startMs: from, endMs })
   }
+  const cutHandleW = (c: Cut) => trackWidth > 0
+    ? Math.max(CUT_HANDLE_MIN_W, Math.min(CUT_HANDLE_W, ((c.endMs - c.startMs) / view.spanMs) * trackWidth / 2))
+    : CUT_HANDLE_W
   const handles: { target: DragTarget; ms: number; faces: 'start' | 'end'; label: string; width: number }[] = [
     { target: 'start', ms: startMs, faces: 'start', label: 'Trim start', width: BRACKET_W },
     ...cuts.flatMap((c, i) => [
-      { target: `ca${i}` as DragTarget, ms: c.startMs, faces: 'end' as const, label: 'Cut start', width: CUT_HANDLE_W },
-      { target: `cb${i}` as DragTarget, ms: c.endMs, faces: 'start' as const, label: 'Cut end', width: CUT_HANDLE_W },
+      { target: `ca${i}` as DragTarget, ms: c.startMs, faces: 'end' as const, label: 'Cut start', width: cutHandleW(c) },
+      { target: `cb${i}` as DragTarget, ms: c.endMs, faces: 'start' as const, label: 'Cut end', width: cutHandleW(c) },
     ]),
     { target: 'end', ms: endMs, faces: 'end', label: 'Trim end', width: BRACKET_W },
   ]
@@ -362,7 +523,7 @@ function TrimTrack({
   const draggedHandle = dragging && dragging !== 'seek' ? handles.find(h => h.target === dragging) ?? null : null
 
   const hoverCut = hoverMs === null ? undefined : cuts.find(c => hoverMs > c.startMs && hoverMs < c.endMs)
-  const landing = hoverMs === null || handlesLocked ? null
+  const landing = hoverMs === null || handlesLocked || !inView(hoverMs) ? null
     : hoverMs < startMs ? { ms: Math.max(0, hoverMs), side: 'start' as const }
     : hoverMs > endMs ? { ms: Math.min(durationMs, hoverMs), side: 'end' as const }
     // In a cut: the nearer cut handle would land there. Its start is the end
@@ -373,7 +534,7 @@ function TrimTrack({
   return (
     // 16px side margin: room for the handles, which stick out 12px past the
     // strip's ends. 6px above and below: the frame bars overhang it by 6px.
-    <div className="relative px-4 py-1.5">
+    <div ref={wrapRef} className="relative px-4 py-1.5">
       <div
         ref={trackRef}
         // Rounded 6px (2026-11-22): on the strip's own layers, not with
@@ -440,12 +601,13 @@ function TrimTrack({
         {/* Outside the selection: darkened in dark mode (70% black), lightened
             in light mode (70% white), so the cut-off frames sink into the bar
             (2026-11-22; dark was 65% black, then washed white and undone). */}
-        <div className={`absolute inset-y-0 left-0 ${squareLeft ? '' : 'rounded-l-md'} bg-black/70 in-[.light]:bg-white/70 pointer-events-none`} style={{ width: `${pct(startMs)}%` }} />
-        <div className={`absolute inset-y-0 right-0 ${squareRight ? '' : 'rounded-r-md'} bg-black/70 in-[.light]:bg-white/70 pointer-events-none`} style={{ width: `${100 - pct(endMs)}%` }} />
+        <div className={`absolute inset-y-0 left-0 ${squareLeft ? '' : 'rounded-l-md'} bg-black/70 in-[.light]:bg-white/70 pointer-events-none`} style={{ width: `${pctIn(startMs)}%` }} />
+        <div className={`absolute inset-y-0 right-0 ${squareRight ? '' : 'rounded-r-md'} bg-black/70 in-[.light]:bg-white/70 pointer-events-none`} style={{ width: `${100 - pctIn(endMs)}%` }} />
         {/* Cuts (2026-11-30): washed like the trimmed-off ends. */}
-        {cuts.map((c, i) => (
-          <div key={i} className="absolute inset-y-0 bg-black/70 in-[.light]:bg-white/70 pointer-events-none" style={{ left: `${pct(c.startMs)}%`, width: `${pct(c.endMs) - pct(c.startMs)}%` }} />
-        ))}
+        {cuts.map((c, i) => {
+          const part = visiblePart(c.startMs, c.endMs, view)
+          return part && <div key={i} className="absolute inset-y-0 bg-black/70 in-[.light]:bg-white/70 pointer-events-none" style={{ left: `${pct(part.fromMs)}%`, width: `${pct(part.toMs) - pct(part.fromMs)}%` }} />
+        })}
         {/* The strip's edge (2026-11-22): a 1px `line-subtle` ring just
             outside the strip, on the bar (an inset one over the frames read
             too strong: the see-through line let the frames shine through).
@@ -459,21 +621,26 @@ function TrimTrack({
         {/* At the end of a kept piece (a cut's start, the trim's end) the
             line sits left of its time, against the handle's inner edge: drawn
             right of it, it went under that piece's end handle (2026-11-30). */}
-        <div
-          className="absolute inset-y-0 w-0.5 bg-danger pointer-events-none"
-          style={{ left: `calc(${pct(currentMs)}% - ${playheadAtPieceEnd ? 2 : 0}px)` }}
-        />
+        {inView(currentMs) && (
+          <div
+            className="absolute inset-y-0 w-0.5 bg-danger pointer-events-none"
+            style={{ left: `calc(${pct(currentMs)}% - ${playheadAtPieceEnd ? 2 : 0}px)` }}
+          />
+        )}
         {/* Selection frame */}
         {/* The purple frame: plain accent bars, no shadow (2026-11-23,
             shadows tried and dropped). */}
         {/* One per kept piece: a cut splits the frame (2026-11-30). */}
-        {pieces.map((p, i) => (
-          <div
-            key={i}
-            className="absolute -top-1.5 -bottom-1.5 border-y-[6px] border-accent pointer-events-none"
-            style={{ left: `${pct(p.startMs)}%`, width: `${pct(p.endMs) - pct(p.startMs)}%` }}
-          />
-        ))}
+        {pieces.map((p, i) => {
+          const part = visiblePart(p.startMs, p.endMs, view)
+          return part && (
+            <div
+              key={i}
+              className="absolute -top-1.5 -bottom-1.5 border-y-[6px] border-accent pointer-events-none"
+              style={{ left: `${pct(part.fromMs)}%`, width: `${pct(part.toMs) - pct(part.fromMs)}%` }}
+            />
+          )
+        })}
         {/* Where a click would land the nearest handle, drawn as a bracket
              opening toward what stays: "[" for start, "]" for end (mirrored).
              Its 2px arms sit right against the filmstrip's top and bottom
@@ -506,7 +673,7 @@ function TrimTrack({
         {/* A cut's edges are the pieces' own handles: the end handle of the
             piece before it and the start handle of the piece after, both on
             the cut's side, like the trim handles on the trimmed-off side. */}
-        {handles.map(({ target: h, ms, faces, label, width }) => (
+        {handles.filter(hd => inView(hd.ms) || hd.target === dragging).map(({ target: h, ms, faces, label, width }) => (
           <div
             key={h}
             role="slider"
@@ -515,11 +682,11 @@ function TrimTrack({
             aria-valuemin={0}
             aria-valuemax={durationMs}
             aria-valuenow={ms}
-            className={`absolute -top-1.5 -bottom-1.5 ${width === BRACKET_W ? 'w-3' : 'w-1.5'} bg-accent flex items-center justify-center ${
+            className={`absolute -top-1.5 -bottom-1.5 bg-accent flex items-center justify-center ${
               faces === 'start' ? 'rounded-l-md -translate-x-full' : 'rounded-r-md'
             } ${disabled || handlesLocked ? '' : 'cursor-ew-resize'}`}
             aria-disabled={handlesLocked || undefined}
-            style={{ left: `${pct(ms)}%` }}
+            style={{ left: `${pct(ms)}%`, width }}
             onPointerDown={onPointerDown(h)}
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
@@ -528,8 +695,8 @@ function TrimTrack({
           >
             {/* A solid mix of on-accent into the accent (2026-11-27; it
                 was on-accent at 60% opacity: colours shift, they don't
-                fade). */}
-            <div className="w-0.5 h-3 rounded bg-[color-mix(in_srgb,var(--color-on-accent)_60%,var(--color-accent))]" />
+                fade). No grip on a handle narrowed below 4px: it would fill it. */}
+            {width >= 4 && <div className="w-0.5 h-3 rounded bg-[color-mix(in_srgb,var(--color-on-accent)_60%,var(--color-accent))]" />}
           </div>
         ))}
         {/* With Cmd held, a delete button over each kept piece's middle,
@@ -544,12 +711,14 @@ function TrimTrack({
             button sits inside it
             (the button is above it and takes its own clicks). Only the
             polygon takes the pointer. */}
-        {modHeld && !disabled && !handlesLocked && dragging === null && pieces.length > 1 && shownPiece !== null && pieces[shownPiece] && trackWidth > 0 && (() => {
+        {modHeld && !wheelZooming && !disabled && !handlesLocked && dragging === null && pieces.length > 1 && shownPiece !== null && pieces[shownPiece] && trackWidth > 0 && (() => {
           const p = pieces[shownPiece]
-          const px = (ms: number) => (ms / durationMs) * trackWidth
-          const l = px(p.startMs) - (shownPiece === 0 ? BRACKET_W : CUT_HANDLE_W)
-          const r = px(p.endMs) + (shownPiece === pieces.length - 1 ? BRACKET_W : CUT_HANDLE_W)
-          const mid = px((p.startMs + p.endMs) / 2)
+          const part = visiblePart(p.startMs, p.endMs, view)
+          if (!part) return null
+          const px = (ms: number) => ((ms - view.startMs) / view.spanMs) * trackWidth
+          const l = px(part.fromMs) - (shownPiece === 0 ? BRACKET_W : CUT_HANDLE_W)
+          const r = px(part.toMs) + (shownPiece === pieces.length - 1 ? BRACKET_W : CUT_HANDLE_W)
+          const mid = px((part.fromMs + part.toMs) / 2)
           const h = HOT_ZONE_BUTTON_BOTTOM + 32
           return (
             <svg className="absolute bottom-full left-0 overflow-visible pointer-events-none z-20" width={trackWidth} height={h} aria-hidden="true">
@@ -565,12 +734,14 @@ function TrimTrack({
             see-through strip down to the track's top, inside the track's own
             element, so moving up to it never leaves the track (which would
             clear the hover and take the button away). */}
-        {modHeld && !disabled && !handlesLocked && dragging === null && pieces.length > 1 && pieces.map((p, i) => shownPiece === i && (
+        {modHeld && !wheelZooming && !disabled && !handlesLocked && dragging === null && pieces.length > 1 && pieces.map((p, i) => {
+          const part = shownPiece === i ? visiblePart(p.startMs, p.endMs, view) : null
+          return part && (
           <div
             key={i}
             data-piece-delete
             className="absolute bottom-full pb-[13px] -translate-x-1/2 z-30"
-            style={{ left: `${pct((p.startMs + p.endMs) / 2)}%` }}
+            style={{ left: `${pct((part.fromMs + part.toMs) / 2)}%` }}
             onPointerDown={e => e.stopPropagation()}
           >
             <button
@@ -588,7 +759,8 @@ function TrimTrack({
               <Icon name="delete" className="text-[16px]" />
             </button>
           </div>
-        ))}
+          )
+        })}
         {/* Time bubbles, QuickTime-style (2026-11-22): the start time over
             the start handle while it's dragged, the end time over the end
             handle, the playhead's time over the playhead while the video
@@ -601,18 +773,76 @@ function TrimTrack({
         {/* While a handle is dragged, each kept piece's length sits in its
             middle, over the frames (2026-11-22, one length for the selection;
             per piece since cuts, 2026-11-30). Tooltip styling, no triangle. */}
-        {draggedHandle && pieces.map((p, i) => (
-          <div
-            key={i}
-            className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none px-2 py-1 rounded-md bg-tooltip ring-1 ring-inset ring-tooltip-ring text-on-tooltip text-xs font-medium tabular-nums whitespace-nowrap"
-            style={{ left: `${(pct(p.startMs) + pct(p.endMs)) / 2}%` }}
-          >
-            {formatDuration(p.endMs - p.startMs)}
-          </div>
-        ))}
-        {(dragging === 'seek' || (playing && dragging === null)) && <TimeBubble left={`calc(${pct(currentMs)}% ${playheadAtPieceEnd ? '-' : '+'} 1px)`} ms={currentMs} />}
+        {draggedHandle && pieces.map((p, i) => {
+          const part = visiblePart(p.startMs, p.endMs, view)
+          return part && (
+            <div
+              key={i}
+              className="absolute top-1/2 -translate-x-1/2 -translate-y-1/2 z-30 pointer-events-none px-2 py-1 rounded-md bg-tooltip ring-1 ring-inset ring-tooltip-ring text-on-tooltip text-xs font-medium tabular-nums whitespace-nowrap"
+              style={{ left: `${(pct(part.fromMs) + pct(part.toMs)) / 2}%` }}
+            >
+              {formatDuration(p.endMs - p.startMs)}
+            </div>
+          )
+        })}
+        {(dragging === 'seek' || (playing && dragging === null)) && inView(currentMs) && <TimeBubble left={`calc(${pct(currentMs)}% ${playheadAtPieceEnd ? '-' : '+'} 1px)`} ms={currentMs} />}
       </div>
+      {zoomed && <ZoomIndicator view={view} durationMs={durationMs} onView={setView} />}
+    </div>
+  )
+}
 
+/** Where the zoomed view is in the clip (2026-12-01): a 6px thumb under the
+ *  strip, centred in the trim bar's bottom padding (the 10px row under the
+ *  frame's 6px overhang). `fg-disabled`, `fg-tertiary` while dragged (Jasper:
+ *  4px in `line` was almost invisible). Drag it to pan; a press beside it
+ *  centres the view there. */
+function ZoomIndicator({ view, durationMs, onView }: { view: View; durationMs: number; onView: (v: View) => void }) {
+  const rowRef = useRef<HTMLDivElement | null>(null)
+  const grabRef = useRef<{ x: number; startMs: number } | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const widthPct = (view.spanMs / durationMs) * 100
+  const thumbW = `max(${widthPct}%, 16px)`
+  const frac = durationMs > view.spanMs ? view.startMs / (durationMs - view.spanMs) : 0
+  const end = () => { grabRef.current = null; setDragging(false) }
+  return (
+    <div
+      ref={rowRef}
+      className="absolute left-4 right-4 top-full h-2.5"
+      onPointerDown={e => {
+        if (e.button !== 0) return
+        e.preventDefault()
+        const row = rowRef.current
+        if (!row) return
+        const r = row.getBoundingClientRect()
+        try { e.currentTarget.setPointerCapture(e.pointerId) } catch { /* ignore */ }
+        let startMs = view.startMs
+        if (!(e.target as HTMLElement).closest('[data-zoom-thumb]')) {
+          // Beside the thumb: centre the view there, then drag from there.
+          const ms = ((e.clientX - r.left) / r.width) * durationMs
+          startMs = clampView({ startMs: ms - view.spanMs / 2, spanMs: view.spanMs }, durationMs, 0).startMs
+          onView({ startMs, spanMs: view.spanMs })
+        }
+        grabRef.current = { x: e.clientX, startMs }
+        setDragging(true)
+      }}
+      onPointerMove={e => {
+        const g = grabRef.current
+        const row = rowRef.current
+        if (!g || !row) return
+        if ((e.buttons & 1) === 0) { end(); return }
+        const dMs = ((e.clientX - g.x) / row.getBoundingClientRect().width) * durationMs
+        onView(panBy({ startMs: g.startMs, spanMs: view.spanMs }, dMs, durationMs))
+      }}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onLostPointerCapture={end}
+    >
+      <div
+        data-zoom-thumb
+        className={`absolute top-[1.5px] h-1.5 rounded-full ${dragging ? 'bg-fg-tertiary' : 'bg-fg-disabled'}`}
+        style={{ width: thumbW, left: `calc((100% - ${thumbW}) * ${frac})` }}
+      />
     </div>
   )
 }

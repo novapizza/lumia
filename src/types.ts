@@ -133,7 +133,14 @@ export interface VideoTrim {
   endMs: number
   actualStartMs: number
   /** Stretches cut out between start and end (2026-11-30, shared/video-cuts.ts). */
-  cuts?: { startMs: number; endMs: number }[]
+  cuts?: { startMs: number; endMs: number; auto?: true; pinStart?: true; pinEnd?: true }[]
+  /** Auto cut's work (2026-12-02, design/AUTO-CUT-REDO.md): where it found
+   *  the edges it moved, and its line's level, so a rerun can rebuild it. */
+  autoEdges?: { startMs?: number; endMs?: number; startCuts?: { startMs: number; endMs: number }[]; endCuts?: { startMs: number; endMs: number }[]; startPinned?: true; endPinned?: true }
+  autoByte?: number
+  /** Every piece starts at its handle (2026-12-02, design/EXACT-CUT.md);
+   *  without it the trim was cut on keyframes and Trim can redo it exactly. */
+  exact?: boolean
 }
 
 /** One sticker within a category. `path` is relative to the stickers base URL

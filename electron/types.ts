@@ -142,7 +142,14 @@ export interface HistoryItem {
   // Recording only: the applied trim, always cut from `filePath` (the
   // untouched original). `actualStartMs` is where the lossless cut really
   // begins — the keyframe at or before `startMs`.
-  trim?: { startMs: number; endMs: number; actualStartMs: number; cuts?: { startMs: number; endMs: number }[] }
+  // `exact` (2026-12-02): every piece starts at its handle (design/EXACT-CUT.md);
+  // without it the trim was cut on keyframes and Trim can redo it exactly.
+  // `cuts[].auto`, `autoEdges`, `autoByte` (2026-12-02): Auto cut's work, so a
+  // rerun can rebuild it (design/AUTO-CUT-REDO.md).
+  trim?: {
+    startMs: number; endMs: number; actualStartMs: number; cuts?: { startMs: number; endMs: number; auto?: true; pinStart?: true; pinEnd?: true }[]; exact?: boolean
+    autoEdges?: { startMs?: number; endMs?: number; startCuts?: { startMs: number; endMs: number }[]; endCuts?: { startMs: number; endMs: number }[]; startPinned?: true; endPinned?: true }; autoByte?: number
+  }
   // Recording only: length of the original file (`filePath`) in ms, read from
   // its Duration header. Set when the recording is saved; older rows get it
   // filled in the background the first time their day is read.
