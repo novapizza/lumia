@@ -13,11 +13,11 @@ export interface VideoEdit { startMs: number; endMs: number; cuts: Cut[] }
  *  first). The whole trim stays at least 0.5 s (MIN_TRIM_SELECTION_MS in the
  *  trim bar, MIN_TRIM_MS in main). */
 export const MIN_PIECE_MS = 250
-/** Shortest cut: a cut's two handles stay at least 0.5 s apart, and X makes
- *  cuts this long (Jasper, 2026-11-30; 0.25 s, then 1 s, then this). Shorter
- *  ones are dropped, so Auto cut takes silences of 1 s or more (with its
- *  padding), which is SILENCE_MIN_MS. */
-export const MIN_CUT_MS = 500
+/** Shortest cut, one minimum for every cut (Jasper, 2026-12-01): X makes
+ *  cuts this long, a dragged cut handle keeps this far from the other, Auto
+ *  cut makes them from pauses of SILENCE_MIN_MS less its padding, normalizeEdit
+ *  drops shorter ones. History: 0.25 s, 1 s, 0.5 s (2026-11-30), this. */
+export const MIN_CUT_MS = 250
 /** A level in dBFS as a byte on shared/audio-levels.ts' scale
  *  (-50 dB = 0, 0 dB = 255). */
 export function silenceByte(db: number): number {
@@ -38,16 +38,22 @@ export const AUTO_DB_MAX = -25
  *  2026-12-01; -40 first). */
 const AUTO_FALLBACK_DB = -30
 const AUTO_MIN_GAP_DB = 10
-/** ...for at least 1 s... */
-export const SILENCE_MIN_MS = 1000
-/** ...keeping 0.25 s of it next to the sound on each side. */
-export const SILENCE_PAD_MS = 250
+/** ...for at least 0.5 s (Jasper, 2026-12-01; 1 s before)... */
+export const SILENCE_MIN_MS = 500
+/** ...keeping 0.1 s of it next to the sound on each side (Jasper,
+ *  2026-12-01, a try; 0.25 s before, 0.05 s tried). */
+export const SILENCE_PAD_MS = 100
 /** One level per 50 ms (audio-levels' LEVEL_SLOT_MS). */
 const SLOT_MS = 50
+/** A blip as long as the padding (in slots, at least one) inside a silence
+ *  doesn't split it: a click or a breath a hair over the line broke a 1.08 s
+ *  pause into two too short to cut (2026-12-01). Never longer than the
+ *  padding, so speech starting right after a blip is never cut into. */
+export const SILENCE_BLIP_SLOTS = Math.max(1, Math.floor(SILENCE_PAD_MS / SLOT_MS))
 
 /** The edit made tidy: cuts inside the trim, sorted, overlapping ones and
  *  ones closer than MIN_PIECE_MS merged, a cut within MIN_PIECE_MS of the
- *  start or end moved into that edge, then too-short ones dropped. An edit
+ *  start or end moved into that edge, then ones under MIN_CUT_MS dropped. An edit
  *  whose cuts would leave nothing keeps its trim without the cuts. */
 export function normalizeEdit(e: VideoEdit): VideoEdit {
   let startMs = Math.round(e.startMs)
@@ -199,7 +205,13 @@ export function silentCuts(levels: Uint8Array, startMs: number, endMs: number, m
   for (let i = 0; i < levels.length; i++) {
     const quiet = levels[i] <= maxByte
     if (quiet && runFrom < 0) runFrom = i
-    else if (!quiet && runFrom >= 0) close(i * SLOT_MS)
+    else if (!quiet && runFrom >= 0) {
+      // A short blip with silence after it: the silence goes on.
+      let j = i
+      while (j < levels.length && j - i <= SILENCE_BLIP_SLOTS && levels[j] > maxByte) j++
+      if (j < levels.length && j - i <= SILENCE_BLIP_SLOTS) { i = j; continue }
+      close(i * SLOT_MS)
+    }
   }
   // The recorder's levels can stop a little before the file does (22 ms on
   // a real clip, 2026-12-01): a silence still open where they end reaches

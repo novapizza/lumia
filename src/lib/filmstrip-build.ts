@@ -5,6 +5,7 @@ import {
   STRIP_TILE_W, STRIP_TILE_H, STRIP_MIME, STRIP_QUALITY,
   slotCount, tileForSlot, tileTimesMs, coverCrop, tilesInStrip, halvingSteps,
 } from './filmstrip'
+import { fullView, stripLayout, type View } from './filmstrip-zoom'
 
 /** A strip ready to draw from: the saved picture or a freshly built canvas. */
 export interface StripSprite {
@@ -167,8 +168,10 @@ export function loadStrip(url: string): Promise<StripSprite> {
 
 /** Draw the strip into the trim bar's canvas, `widthPx` x `heightPx` CSS px:
  *  one slot per 16:9 tile of the track, each showing the stored tile of its
- *  time, cover-cropped (slots are a little narrower than 16:9). One paint. */
-export function paintStrip(canvas: HTMLCanvasElement, strip: StripSprite, widthPx: number, heightPx: number): void {
+ *  time, cover-cropped (slots are a little narrower than 16:9). One paint.
+ *  With a `view` (the trim bar zoomed, 2026-12-01): the slots are laid
+ *  along the zoomed clip and only those in view are drawn. */
+export function paintStrip(canvas: HTMLCanvasElement, strip: StripSprite, widthPx: number, heightPx: number, view?: { v: View; durationMs: number }): void {
   const dpr = Math.min(2, window.devicePixelRatio || 1)
   const W = Math.round(widthPx * dpr)
   const H = Math.round(heightPx * dpr)
@@ -178,10 +181,13 @@ export function paintStrip(canvas: HTMLCanvasElement, strip: StripSprite, widthP
   if (!ctx) return
   ctx.imageSmoothingEnabled = true
   ctx.imageSmoothingQuality = 'high'
-  const slots = slotCount(widthPx, heightPx, strip.tiles)
-  for (let s = 0; s < slots; s++) {
-    const x0 = Math.round((s * W) / slots)
-    const x1 = Math.round(((s + 1) * W) / slots)
+  const { slots, slotPx, offsetPx, first, last } = view
+    ? stripLayout(widthPx, heightPx, view.v, view.durationMs, strip.tiles)
+    : stripLayout(widthPx, heightPx, fullView(1), 1, strip.tiles)
+  if (view) ctx.clearRect(0, 0, W, H)
+  for (let s = first; s <= last; s++) {
+    const x0 = Math.round((s * slotPx - offsetPx) * dpr)
+    const x1 = Math.round(((s + 1) * slotPx - offsetPx) * dpr)
     const tile = tileForSlot(s, slots, strip.tiles)
     const { sx, sy, sw, sh } = coverCrop(STRIP_TILE_W, STRIP_TILE_H, x1 - x0, H)
     ctx.drawImage(strip.source, tile * STRIP_TILE_W + sx, sy, sw, sh, x0, 0, x1 - x0, H)
