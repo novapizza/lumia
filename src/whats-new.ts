@@ -34,6 +34,42 @@ export type { Release, ReleaseNote }
 
 export const RELEASES: Release[] = [
   {
+    version: '3.1.1',
+    date: '2026-12-02',
+    notes: [
+      {
+        title: 'Zoom into the filmstrip',
+        text: 'Hold ⌘ (Ctrl on Windows) and scroll over it to zoom in. Scroll without ⌘ to move along.',
+      },
+      {
+        title: 'Turn the watermark off',
+        text: 'Switch off “Settings › General › Add watermark” to save new images and recordings without the Lumia mark.',
+      },
+      {
+        kind: 'improve',
+        title: 'Trim to the frame',
+        text: 'Each part of a trimmed video starts on the frame where you put its handle.',
+      },
+      {
+        kind: 'improve',
+        title: 'Cut out shorter silences',
+        points: [
+          'Pauses from half a second count',
+          'A short click or breath no longer splits a pause',
+        ],
+      },
+      {
+        kind: 'improve',
+        title: 'Change the silence cut afterwards',
+        text: 'Press C again and lower the red line to get cuts back. Cuts and edges you moved stay put.',
+      },
+      {
+        kind: 'improve',
+        title: 'Record smaller video files',
+      },
+    ],
+  },
+  {
     version: '3.1.0',
     date: '2026-12-01',
     notes: [
