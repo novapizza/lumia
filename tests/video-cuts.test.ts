@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import {
   normalizeEdit, keptPieces, keptLengthMs, removePiece, cutAt, NEAR_HANDLE_MS, cutAtOrEdge, snapOutOfCut, addCutAt, silentCuts,
   MIN_PIECE_MS, MIN_CUT_MS, SILENCE_MAX_BYTE, silenceByte, autoThresholdByte, AUTO_DB_MIN, AUTO_DB_MAX,
+  autoBase, autoCutEdit, keepAutoEdges,
 } from '../shared/video-cuts.ts'
 
 const edit = (startMs: number, endMs: number, cuts: [number, number][] = []) =>
@@ -231,4 +232,97 @@ test('autoThresholdByte: only the trim counts', () => {
   const levels = new Uint8Array(120).fill(200)
   levels.fill(20, 0, 40)        // noise only before 2 s
   assert.equal(autoThresholdByte(levels, 2000, 6000), silenceByte(-30))
+})
+
+// ── Auto cut, run again (2026-12-02, design/AUTO-CUT-REDO.md) ──
+const auto = (startMs: number, endMs: number) => ({ startMs, endMs, auto: true as const })
+const hand = (startMs: number, endMs: number) => ({ startMs, endMs })
+
+test('normalizeEdit keeps Auto cut\'s mark; a merge keeps it only when every part had it', () => {
+  assert.deepEqual(normalizeEdit({ startMs: 0, endMs: 10000, cuts: [auto(2000, 3000), hand(5000, 6000)] }).cuts,
+    [auto(2000, 3000), hand(5000, 6000)])
+  assert.deepEqual(normalizeEdit({ startMs: 0, endMs: 10000, cuts: [auto(2000, 3000), hand(3100, 4000)] }).cuts, [hand(2000, 4000)])
+  assert.deepEqual(normalizeEdit({ startMs: 0, endMs: 10000, cuts: [auto(2000, 3000), auto(3100, 4000)] }).cuts, [auto(2000, 4000)])
+})
+
+test('autoBase: the hand cuts, with the edges Auto cut moved put back', () => {
+  assert.deepEqual(autoBase({ startMs: 1000, endMs: 8000, cuts: [auto(2000, 3000), hand(5000, 6000)] }, { endMs: 9000 }),
+    { startMs: 1000, endMs: 9000, cuts: [hand(5000, 6000)] })
+  assert.deepEqual(autoBase({ startMs: 1000, endMs: 8000, cuts: [hand(5000, 6000)] }),
+    { startMs: 1000, endMs: 8000, cuts: [hand(5000, 6000)] })
+})
+
+test('autoCutEdit run again with a lower line takes cuts away and gives the edge back, hand cut kept', () => {
+  const levels = new Uint8Array(200).fill(200)   // 10 s, loud
+  levels.fill(10, 40, 80)                         // quiet 2..4 s
+  levels.fill(10, 160, 200)                       // quiet 8..10 s (to the end)
+  const base = { startMs: 0, endMs: 10000, cuts: [hand(5500, 6000)] }
+  const first = autoCutEdit(base, levels, SILENCE_MAX_BYTE)
+  assert.equal(first.edit.cuts.filter(c => c.auto).length, 1)
+  assert.ok(first.edit.cuts.some(c => !c.auto && c.startMs === 5500))
+  assert.ok(first.edit.endMs < 10000)
+  assert.deepEqual(first.autoEdges, { endMs: 10000 })
+  const again = autoCutEdit(autoBase(first.edit, first.autoEdges), levels, 0)
+  assert.deepEqual(again.edit, { startMs: 0, endMs: 10000, cuts: [hand(5500, 6000)] })
+  assert.equal(again.autoEdges, undefined)
+})
+
+test('keepAutoEdges: an edge moved by hand forgets where Auto cut found it and is pinned', () => {
+  assert.deepEqual(keepAutoEdges({ startMs: 0, endMs: 10000 }, edit(500, 9000), edit(800, 9000)), { startPinned: true, endMs: 10000 })
+  // the side's swallowed hand cuts go with it
+  assert.deepEqual(keepAutoEdges({ startMs: 0, startCuts: [hand(100, 400)], endMs: 10000, endCuts: [hand(9500, 9800)] }, edit(500, 9000), edit(800, 9000)),
+    { startPinned: true, endMs: 10000, endCuts: [hand(9500, 9800)] })
+  assert.deepEqual(keepAutoEdges({ startMs: 0, endMs: 10000 }, edit(500, 9000), edit(800, 8000)), { startPinned: true, endPinned: true })
+  assert.deepEqual(keepAutoEdges({ endMs: 10000 }, edit(500, 9000), edit(500, 9000, [[2000, 3000]])), { endMs: 10000 })
+  assert.deepEqual(keepAutoEdges(undefined, edit(500, 9000), edit(800, 9000)), { startPinned: true })
+  assert.equal(keepAutoEdges(undefined, edit(500, 9000), edit(500, 9000, [[2000, 3000]])), undefined)
+  // a pin stays until something else moves that side
+  assert.deepEqual(keepAutoEdges({ endPinned: true }, edit(500, 9000), edit(500, 9000, [[2000, 3000]])), { endPinned: true })
+})
+
+test('autoCutEdit: a pinned edge stays where the user put it, silence against it stays too', () => {
+  // Jasper (2026-12-02): an end dragged out into a silent stretch snapped back
+  // every time Auto cut came on again.
+  const levels = new Uint8Array(200).fill(200)
+  levels.fill(10, 40, 80)                         // quiet 2..4 s
+  levels.fill(10, 160, 200)                       // quiet 8..10 s (to the end)
+  const r = autoCutEdit({ startMs: 0, endMs: 10000, cuts: [] }, levels, SILENCE_MAX_BYTE, { endPinned: true })
+  assert.equal(r.edit.endMs, 10000)
+  assert.deepEqual(r.edit.cuts, [auto(2100, 3900)])
+  assert.deepEqual(r.autoEdges, { endPinned: true })
+})
+
+test('autoCutEdit: a hand cut swallowed by an edge Auto cut moved comes back on a rerun', () => {
+  // Code review (2026-12-02): an X cut at 1-2 s, silence 0-1.1 s: the start
+  // moved to 2 s and the hand cut went with it; a rerun gave the start back
+  // without the cut, so the second played again.
+  const levels = new Uint8Array(200).fill(200)
+  levels.fill(10, 0, 22)                          // quiet 0..1.1 s
+  const first = autoCutEdit({ startMs: 0, endMs: 10000, cuts: [hand(1000, 2000)] }, levels, SILENCE_MAX_BYTE)
+  assert.equal(first.edit.startMs, 2000)
+  assert.deepEqual(first.autoEdges, { startMs: 0, startCuts: [hand(1000, 2000)] })
+  const again = autoCutEdit(autoBase(first.edit, first.autoEdges), levels, 0)
+  assert.deepEqual(again.edit, { startMs: 0, endMs: 10000, cuts: [hand(1000, 2000)] })
+})
+
+test('normalizeEdit keeps a cut\'s pinned sides; a merge keeps the pins of the sides it keeps', () => {
+  const cut = (a: number, b: number, extra: object = {}) => ({ startMs: a, endMs: b, ...extra })
+  assert.deepEqual(normalizeEdit({ startMs: 0, endMs: 10000, cuts: [cut(2000, 3000, { pinStart: true, pinEnd: true })] }).cuts,
+    [cut(2000, 3000, { pinStart: true, pinEnd: true })])
+  assert.deepEqual(normalizeEdit({ startMs: 0, endMs: 10000, cuts: [cut(2000, 3000, { pinStart: true, pinEnd: true }), cut(3100, 4000, { auto: true })] }).cuts,
+    [cut(2000, 4000, { pinStart: true })])
+})
+
+test('autoCutEdit: silence against a cut handle the user dragged stays (it is not merged into the cut)', () => {
+  // Jasper (2026-12-02): a cut's start dragged from 6.7 s to 8.52 s snapped
+  // back every time Auto cut came on, the quiet 6.7-8.5 s merging into it.
+  const levels = new Uint8Array(300).fill(200)    // 15 s, loud
+  levels.fill(10, 134, 170)                       // quiet 6.7..8.5 s
+  levels.fill(10, 240, 260)                       // quiet 12..13 s
+  const pinned = { startMs: 8500, endMs: 10750, pinStart: true as const }
+  const r = autoCutEdit({ startMs: 0, endMs: 15000, cuts: [pinned] }, levels, SILENCE_MAX_BYTE)
+  assert.deepEqual(r.edit.cuts, [pinned, auto(12100, 12900)])
+  // not pinned: merged, as before
+  const loose = autoCutEdit({ startMs: 0, endMs: 15000, cuts: [hand(8500, 10750)] }, levels, SILENCE_MAX_BYTE)
+  assert.equal(loose.edit.cuts[0].startMs, 6800)
 })

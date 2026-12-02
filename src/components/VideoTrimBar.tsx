@@ -33,8 +33,9 @@ const TRACK_HEIGHT_PX = 60
 /** Landing bracket: 12px wide, 2px taller than the track at each end. */
 const BRACKET_W = 12
 const BRACKET_H = TRACK_HEIGHT_PX + 4
-/** A cut's handles: half the trim handles' 12px (Jasper, 2026-11-30). */
-const CUT_HANDLE_W = 6
+/** A cut's handles: 4px (Jasper, 2026-12-02; half the trim handles' 12px,
+ *  6px, from 2026-11-30). */
+const CUT_HANDLE_W = 4
 /** A cut narrower on screen than its two handles (Auto cut's can be, down
  *  to MIN_CUT_MS) gets narrower handles, half its width each, so they never
  *  overlap; at least this wide, so they stay visible and grabbable
@@ -278,11 +279,16 @@ function TrimTrack({
       const floor = Math.min(minCutMs, cutFloorRef.current)
       if (target[1] === 'a') {
         const lo = (cuts[i - 1]?.endMs ?? startMs) + MIN_PIECE_MS
-        next[i] = { startMs: Math.round(Math.max(lo, Math.min(ms, c.endMs - floor))), endMs: c.endMs }
+        // Dragged by hand: the cut is the user's, this side pinned (Auto cut
+        // won't merge silence into it, 2026-12-02).
+        next[i] = { startMs: Math.round(Math.max(lo, Math.min(ms, c.endMs - floor))), endMs: c.endMs, pinStart: true, ...(c.pinEnd ? { pinEnd: true as const } : {}) }
       } else {
         const hi = (cuts[i + 1]?.startMs ?? endMs) - MIN_PIECE_MS
-        next[i] = { startMs: c.startMs, endMs: Math.round(Math.min(hi, Math.max(ms, c.startMs + floor))) }
+        next[i] = { startMs: c.startMs, endMs: Math.round(Math.min(hi, Math.max(ms, c.startMs + floor))), ...(c.pinStart ? { pinStart: true as const } : {}), pinEnd: true }
       }
+      // A press that doesn't move the cut keeps it as it was (Auto cut's mark
+      // too: only a real drag makes it the user's, code review 2026-12-02).
+      if (next[i].startMs === c.startMs && next[i].endMs === c.endMs) next[i] = c
       onCutsChange(next)
       // Like a trim handle, a cut's handle pushes the playhead along when it
       // runs into it: the playhead never stands inside a cut.
