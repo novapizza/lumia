@@ -2596,6 +2596,7 @@ app.whenReady().then(async () => {
     if (key === 'trayActions' && !(Array.isArray(value) && value.every(a => TRAY_ACTIONS.some(t => t.action === a)))) return
     if (key === 'openLumiaAfter' && !OPEN_LUMIA_WHEN.includes(value as OpenLumiaWhen)) return
     if (key === 'recordCountdown' && !RECORD_COUNTDOWNS.includes(value as number)) return
+    if (key === 'addWatermark' && typeof value !== 'boolean') return
     // The save folder only through its dialog (settings:chooseCaptureFolder).
     if (key === 'captureFolder' || key === 'pastCaptureFolders' || key === 'wallpaperBefore') return
     setSetting(key, value as AppSettings[typeof key])

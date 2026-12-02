@@ -36,6 +36,7 @@ import { openAnnotation, closeAnnotation, destroyAnnotation, isAnnotationOpen, s
 import { forceWindowsExcludeFromCapture, focusOwnWindowForeground } from './native-input'
 import { getSinglePickTarget } from './window-list'
 import { getWatermarkMarks } from './watermark'
+import { watermarkOn } from '../shared/watermark'
 import { remuxWebmInPlace, cutWebm, cutWebmExact, runFfmpeg, isTrimRunning, probeWebmDurationMs, type ExactPart } from './ffmpeg-remux'
 import { normalizeEdit, keptPieces, type Cut } from '../shared/video-cuts'
 import { planPiece } from '../shared/exact-cut'
@@ -830,8 +831,10 @@ export function setupVideo() {
 
   // Logo dataURL for the watermark composited onto every recorded frame.
   // Shipped on demand (not bundled in the renderer) because the asset lives
-  // under resources/ and is reachable only from the main process.
-  ipcMain.handle('recorder:get-watermark', () => getWatermarkMarks())
+  // under resources/ and is reachable only from the main process. Null with
+  // Settings › General › Add watermark off: the recorder then draws no mark.
+  // Asked once per recording, so a change applies from the next one.
+  ipcMain.handle('recorder:get-watermark', () => watermarkOn(getSettings()) ? getWatermarkMarks() : null)
 
   // RecorderHost reports readiness (stream acquired or error)
   ipcMain.handle('recorder:ready', (_e, ok: boolean, error?: string, micAvailable?: boolean) => {

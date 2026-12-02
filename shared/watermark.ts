@@ -16,3 +16,11 @@ export const WATERMARK_MIN_PX = 10
 /** Ink for a corner of this brightness (0 to 255, Rec. 709 luma): dark ink
  *  from mid-grey up. */
 export const WATERMARK_INK_THRESHOLD = 128
+
+/** Whether new images and recordings get the mark: Settings › General ›
+ *  Add watermark (2026-12-02). A store from before has no key, so only an
+ *  explicit false turns it off. Read by electron/capture.ts (images) and the
+ *  recorder:get-watermark handler in electron/video.ts (recordings). */
+export function watermarkOn(s: { addWatermark?: unknown }): boolean {
+  return s.addWatermark !== false
+}

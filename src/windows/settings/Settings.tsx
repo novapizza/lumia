@@ -34,6 +34,7 @@ interface AppSettings {
   keyToDrag: boolean
   openLumiaAfter: OpenLumiaWhen
   copyAfterCapture: boolean
+  addWatermark: boolean
   recordCountdown: number
   captureSelfWindow: boolean
   captureFolderPath: string
@@ -58,6 +59,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   keyToDrag: false,
   openLumiaAfter: 'open',
   copyAfterCapture: true,
+  addWatermark: true,
   recordCountdown: 3,
   captureSelfWindow: false,
   captureFolderPath: '',
@@ -246,6 +248,7 @@ export default function Settings() {
         keyToDrag: s.keyToDrag === true,
         openLumiaAfter: OPEN_LUMIA_OPTIONS.some(o => o.value === s.openLumiaAfter) ? s.openLumiaAfter : 'open',
         copyAfterCapture: s.copyAfterCapture !== false,
+        addWatermark: s.addWatermark !== false,
         captureSelfWindow: s.captureSelfWindow === true,
         recordCountdown: COUNTDOWN_OPTIONS.some(o => o.value === s.recordCountdown) ? s.recordCountdown : 3,
         captureFolderPath: s.captureFolderPath ?? '',
@@ -586,6 +589,20 @@ export default function Settings() {
                     label="Scroll to top first"
                   />
                 </Row>
+              </Group>
+              {/* Split from the group above on 2026-12-02 (it had 7 rows): what
+                  happens to a new file, in order: stamped, copied, then the window. */}
+              <Group title="After capturing and recording">
+                {/* Read when a capture is stamped (capture.ts) and when a
+                    recording starts (recorder:get-watermark in video.ts);
+                    files already saved keep their mark (2026-12-02). */}
+                <Row label="Add watermark" description="Marks new images and recordings with the Lumia logo.">
+                  <Toggle
+                    checked={settings.addWatermark}
+                    onChange={v => { update('addWatermark', v); void window.electronAPI?.setSetting('addWatermark', v) }}
+                    label="Add watermark"
+                  />
+                </Row>
                 {/* Image captures only (sendCaptureToEditor in capture.ts); on,
                     as it always was. Recordings are never copied. */}
                 <Row label="Copy to clipboard" description="Lumia copies each new image so you can paste it.">
@@ -598,13 +615,14 @@ export default function Settings() {
                 {/* Whether Lumia's window comes back after the capture overlay
                     (2026-11-27, Jasper's five options; claimEditorAfterCapture
                     and restoreFromOverlayCancel in electron/index.ts). After a
-                    success it comes back with the editor. */}
-                <Row label="Open Lumia after capturing or recording" description="Defines when Lumia's window opens after overlay closes.">
+                    success it comes back with the editor.
+                    The group title says when, so the label is short (2026-12-02). */}
+                <Row label="Open Lumia" description="Defines when Lumia's window opens after overlay closes.">
                   <Select
                     value={settings.openLumiaAfter}
                     onChange={v => { update('openLumiaAfter', v); void window.electronAPI?.setSetting('openLumiaAfter', v) }}
                     options={OPEN_LUMIA_OPTIONS}
-                    label="Open Lumia after capturing or recording"
+                    label="Open Lumia"
                   />
                 </Row>
               </Group>

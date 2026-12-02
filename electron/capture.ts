@@ -13,6 +13,7 @@ import { localTimestamp } from './utils'
 import { writeThumbnail } from './thumbnail'
 import { showNotification } from './notify'
 import { applyWatermarkToImage } from './watermark'
+import { watermarkOn } from '../shared/watermark'
 import { getSettings } from './settings'
 import { startVideoCapture, beginWindowRecording, prepareVideoPick } from './video'
 import { getDisplayIcc, getDisplayConversionIcc } from './display-icc'
@@ -33,7 +34,8 @@ import type { ClipCaptureMode } from './types'
  *  displayId. When the display's profile can't be expressed as matrix-shaper
  *  math the pixels stay in display space instead, and the PNG gets an `iCCP`
  *  chunk so color-managed viewers still render them faithfully. Always a PNG:
- *  the watermark pass re-rasterizes every capture before it lands here. */
+ *  sendCaptureToEditor encodes every capture with toPNG() before it lands
+ *  here, stamped or not. */
 async function saveOriginalImage(png: Buffer, displayId?: number): Promise<{ filePath: string; filename: string } | null> {
   try {
     const dir = captureFolder()
@@ -1036,10 +1038,10 @@ export async function sendCaptureToEditor(
     : resolveCaptureSource(area, { onlyIfSingle: true })
 
   // Stamp the Lumia logo into the bottom-left before anything downstream
-  // sees the image — clipboard, on-disk original, thumbnail, and the
-  // Editor dataUrl all work off the watermarked copy so later exports
-  // carry it automatically. Everything below shares ONE PNG encode of that
-  // stamped bitmap: the previous data-URL-only pipeline re-encoded and
+  // sees the image (unless Settings › General › Add watermark is off) —
+  // clipboard, on-disk original, thumbnail, and the Editor dataUrl all work
+  // off this one copy, so later exports carry the mark when it's there.
+  // Everything below shares ONE PNG encode of that bitmap: the previous data-URL-only pipeline re-encoded and
   // re-decoded the same pixels several times over (≈60 ms on a plain 1080p
   // capture, several hundred on 4K). `input` is a data URL only for callers
   // that already hold one (extension stitch).
@@ -1049,7 +1051,7 @@ export async function sendCaptureToEditor(
   const scale = area && 'display' in area ? area.display.scaleFactor
     : area && 'rect' in area ? screen.getDisplayMatching(area.rect).scaleFactor
     : screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).scaleFactor
-  const img = applyWatermarkToImage(base, scale)
+  const img = watermarkOn(getSettings()) ? applyWatermarkToImage(base, scale) : base
   const png = img.toPNG()
   const dataUrl = `data:image/png;base64,${png.toString('base64')}`
 

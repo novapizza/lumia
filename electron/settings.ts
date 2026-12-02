@@ -84,6 +84,10 @@ export interface AppSettings {
   /** Copy every image capture to the clipboard (2026-11-27, Settings ›
    *  General; it always did). */
   copyAfterCapture: boolean
+  /** Stamp new images and recordings with the Lumia watermark (2026-12-02,
+   *  Settings › General › Add watermark; always on before). Files already
+   *  saved keep theirs. Read through watermarkOn (shared/watermark.ts). */
+  addWatermark: boolean
   /** Seconds the recording toolbar counts down before recording: 0 (off),
    *  3 or 5 (2026-11-27, Settings › General; always 3 before). */
   recordCountdown: number
@@ -189,6 +193,7 @@ const store = new Store<AppSettings>({
     saveEditHistory: true,
     keyToDrag: false,
     copyAfterCapture: true,
+    addWatermark: true,
     recordCountdown: 3,
     captureFolder: '',
     pastCaptureFolders: [],
@@ -292,6 +297,7 @@ export function getSettings(): AppSettings {
     saveEditHistory: s.saveEditHistory,
     keyToDrag: s.keyToDrag,
     copyAfterCapture: s.copyAfterCapture,
+    addWatermark: s.addWatermark,
     recordCountdown: s.recordCountdown,
     captureFolder: s.captureFolder,
     pastCaptureFolders: s.pastCaptureFolders,
