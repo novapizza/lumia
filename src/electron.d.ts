@@ -34,6 +34,8 @@ interface AppSettings {
   openLumiaAfter: 'open' | 'success' | 'captures' | 'recordings' | 'never'
   /** Copy every image capture to the clipboard. */
   copyAfterCapture: boolean
+  /** Stamp new images and recordings with the watermark (default on). */
+  addWatermark: boolean
   /** Seconds counted down before a recording starts: 0, 3 or 5. */
   recordCountdown: number
   /** The save folder as a path (settings:get resolves the default). */
