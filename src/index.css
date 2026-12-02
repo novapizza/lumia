@@ -111,7 +111,7 @@
   --color-danger-text-hover: oklch(0.754 0.154 22.8);
   --color-danger-text: #e84b50; /* redder than the old #ff958d so it reads with the danger badge (2026-11-20); 4.5:1 on #1d1d1d */
   --color-on-danger: #ffffff;
-  --color-warning-subtle: #421e00; /* hue 27, matching warning-text (2026-11-20) */
+  --color-warning-subtle: #421e00; /* HSL hue 27, matching warning-text (2026-11-20) */
   --color-warning-line: #421e00; /* a missing clip's edge (2026-11-21): warning-subtle in dark */
   --color-warning-text-hover: oklch(0.81 0.122 52.1); /* orange icons under the pointer, the accent's step from warning-text (L +.12, chroma x0.8; ≈ #ffaa75; moved down with it 2026-11-24, was oklch(0.878 0.105 57.9)) */
   --color-warning-text: #e67a2a; /* orange, oklch(0.69 0.16 52) (2026-11-24; was #ee9a56, L .76 and pale, then #ffaa66, #ffc673): danger's step above light mode, 6.2:1 on the status bar, 5.1:1 on warning-subtle */
@@ -186,7 +186,7 @@ html.light {
   --color-danger-text-hover: oklch(0.401 0.2 25); /* L .52 → .40 like accent-text-hover (≈ #970000) */
   --color-danger-text: #c21725;
   --color-on-danger: #ffffff;
-  --color-warning-subtle: #ffead9; /* hue 27, matching warning-text (2026-11-20) */
+  --color-warning-subtle: #ffead9; /* HSL hue 27, matching warning-text (2026-11-20) */
   --color-warning-line: #e4c9b5; /* a missing clip's edge: solid, sampled from warning-text at 30% over a light row (2026-11-21), as strong as ring-line */
   --color-warning-text-hover: oklch(0.453 0.147 52.4); /* L .57 → .45 like accent-text-hover (≈ #913500) */
   --color-warning-text: #b95a00; /* orange, a step brighter (2026-11-21; was #a44f00, before that #8d5e00): 4.6:1 on white, 4.3:1 on the status bar */
