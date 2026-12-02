@@ -169,7 +169,10 @@ declare global {
       videoSaveAs:   (filePath: string) => Promise<{ canceled: boolean; savedPath?: string }>
       videoCopyFile: (filePath: string) => Promise<{ ok: boolean; fallback?: 'text'; error?: string }>
       /** Lossless trim of a history recording (original kept). Thumbnail is a small JPEG data URL of the new first frame. */
-      videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, cuts?: { startMs: number; endMs: number }[]) => Promise<{ ok: boolean; error?: string; item?: import('./types').HistoryItem | null }>
+      videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, cuts?: { startMs: number; endMs: number; auto?: true; pinStart?: true; pinEnd?: true }[], exactJobId?: string, meta?: { autoEdges?: { startMs?: number; endMs?: number; startCuts?: { startMs: number; endMs: number }[]; endCuts?: { startMs: number; endMs: number }[]; startPinned?: true; endPinned?: true }; autoByte?: number }) => Promise<{ ok: boolean; error?: string; item?: import('./types').HistoryItem | null; exact?: boolean }>
+      videoExactPrep: (historyId: string, pieces: { sMs: number; eMs: number }[]) => Promise<{ ok: true; jobId: string; sources: { index: number; path: string }[] } | { ok: false; error: string }>
+      videoExactHead: (jobId: string, index: number, pMs: number, kMs: number | null, bytes: Uint8Array | null) => Promise<{ ok: boolean }>
+      videoExactCancel: (jobId: string) => Promise<void>
       /** Drop the trimmed copy and go back to the original recording. */
       videoClearTrim: (historyId: string, thumbnailDataUrl?: string) => Promise<{ ok: boolean; error?: string; item?: import('./types').HistoryItem | null }>
       videoUploadR2: (filePath: string) => Promise<import('./types').UploadResult>

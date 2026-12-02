@@ -16,6 +16,8 @@ import { rename, unlink, writeFile } from 'fs/promises'
 import { dirname, join, basename } from 'path'
 import { app } from 'electron'
 import { fpsFromFfmpegInfo } from '../shared/recording'
+import { ffconcatList, withinJoinTolerance } from '../shared/exact-cut'
+import { headAudioArgs, headMuxArgs, tailArgs, joinArgs } from './exact-cut-args'
 
 /** Resolve the ffmpeg binary.
  *  - Packaged: the afterPack hook (build/embed-ffmpeg.cjs) places a per-arch
@@ -100,6 +102,9 @@ export interface TrimResult {
   /** Output duration ffmpeg reported (ms). Longer than end−start when the
    *  start snapped back to an earlier keyframe. Undefined if unparseable. */
   outputDurationMs?: number
+  /** The last 4000 characters of ffmpeg's log (exact cut: the join's
+   *  timestamp warnings). */
+  log?: string
 }
 
 /** Trims longer than this are treated as hung and killed. Stream copy runs at
@@ -231,11 +236,40 @@ function runTrimProcess(ffmpeg: string, args: string[], label: string): Promise<
     })
     proc.on('close', (code, signal) => {
       clearTimeout(timer)
-      if (code === 0) return resolve({ ok: true })
+      if (code === 0) return resolve({ ok: true, log: tail })
       console.error(`[ffmpeg] ${label} exited ${code ?? signal}: ${tail.slice(-500)}`)
       resolve({ ok: false, error: signal ? 'Trim was cancelled' : 'Trim failed' })
     })
   }).finally(() => { activeTrim = null })
+}
+
+/** One ffmpeg run (exact cut: the raw video around a piece's start, head
+ *  audio, mux, tails), tracked like a trim's. */
+export async function runFfmpeg(args: string[], label: string): Promise<TrimResult> {
+  const ffmpeg = resolveFfmpegPath()
+  if (!ffmpeg) return { ok: false, error: 'Video tools are missing from this install' }
+  if (activeTrim) return { ok: false, error: 'Another trim is already running' }
+  return runTrimProcess(ffmpeg, args, label)
+}
+
+/** Whether a file has an audio stream (`ffmpeg -i` lists it); null when the
+ *  file couldn't be read, so an exact cut falls back rather than guess (a
+ *  wrong "no" would drop the sound from the whole file). */
+export async function probeHasAudio(file: string): Promise<boolean | null> {
+  const ffmpeg = resolveFfmpegPath()
+  if (!ffmpeg) return null
+  return new Promise((resolve) => {
+    const proc = spawn(ffmpeg, ['-hide_banner', '-i', file], { windowsHide: true })
+    let err = ''
+    proc.stderr?.on('data', (d) => { if (err.length < 8000) err += d.toString() })
+    const timer = setTimeout(() => { try { proc.kill('SIGKILL') } catch { /* ignore */ } }, 15_000)
+    proc.on('error', () => { clearTimeout(timer); resolve(null) })
+    proc.on('close', () => {
+      clearTimeout(timer)
+      if (!/Stream #\d+:\d+.*: Video:/.test(err)) return resolve(null)
+      resolve(/Stream #\d+:\d+.*: Audio:/.test(err))
+    })
+  })
 }
 
 export interface CutResult {
@@ -295,6 +329,77 @@ export async function cutWebm(src: string, dst: string, pieces: { startMs: numbe
     }
     await cleanUp()
     return { ok: true, firstSnapMs }
+  } finally {
+    cutJobRunning = false
+  }
+}
+
+/** A part of an exact cut (2026-12-02, design/EXACT-CUT.md): a head (its
+ *  re-encoded video from the editor window, from S to K; P is the keyframe
+ *  before S, for the audio's seek) or a tail copied from the original. */
+export type ExactPart =
+  | { kind: 'head'; video: string; pMs: number; fromMs: number; toMs: number }
+  | { kind: 'tail'; fromMs: number; toMs: number }
+
+/** Keep `parts` of `src` as one file at `dst`, every piece starting to the
+ *  frame: each head gets its audio copied exactly (S to K) and muxed in, each
+ *  tail is copied from its keyframe, and the concat demuxer joins them with
+ *  each part's planned length. Refuses a result whose length is off by more
+ *  than about a frame per join, or whose join warned about timestamps; the
+ *  caller then falls back to cutWebm. Work files are removed either way. */
+export async function cutWebmExact(src: string, dst: string, parts: ExactPart[]): Promise<{ ok: boolean; error?: string }> {
+  if (parts.length === 0) return { ok: false, error: 'Nothing to keep' }
+  if (isTrimRunning()) return { ok: false, error: 'Another trim is already running' }
+  const ffmpeg = resolveFfmpegPath()
+  if (!ffmpeg) return { ok: false, error: 'Video tools are missing from this install' }
+  cutJobRunning = true
+  const dir = dirname(dst)
+  const base = `.${basename(dst)}`
+  const files: string[] = []
+  const work = (name: string) => { const f = join(dir, `${base}.${name}`); files.push(f); return f }
+  const cleanUp = () => Promise.all(files.map(f => unlink(f).catch(() => { /* not there */ })))
+  try {
+    const hasAudio = await probeHasAudio(src)
+    if (hasAudio === null) return { ok: false, error: "Couldn't read the recording's streams" }
+    const list: { path: string; durationMs: number }[] = []
+    for (let i = 0; i < parts.length; i++) {
+      const p = parts[i]
+      const out = work(`exact${i}.webm`)
+      if (p.kind === 'head') {
+        const audio = hasAudio ? work(`exact${i}.a.webm`) : null
+        if (audio) {
+          const a = await runTrimProcess(ffmpeg, headAudioArgs(src, audio, p.pMs, p.fromMs, p.toMs), 'exact audio')
+          if (!a.ok) { await cleanUp(); return { ok: false, error: a.error } }
+        }
+        const m = await runTrimProcess(ffmpeg, headMuxArgs(p.video, audio, out), 'exact head')
+        if (!m.ok) { await cleanUp(); return { ok: false, error: m.error } }
+      } else {
+        const t = await runTrimProcess(ffmpeg, tailArgs(src, out, p.fromMs, p.toMs), 'exact tail')
+        if (!t.ok) { await cleanUp(); return { ok: false, error: t.error } }
+      }
+      list.push({ path: out, durationMs: p.toMs - p.fromMs })
+    }
+    const listFile = work('exact.txt')
+    await writeFile(listFile, ffconcatList(list))
+    const joined = work('exact.join.webm')
+    const j = await runTrimProcess(ffmpeg, joinArgs(listFile, joined), 'exact join')
+    if (!j.ok) { await cleanUp(); return { ok: false, error: j.error } }
+    const planned = list.reduce((n, p) => n + p.durationMs, 0)
+    const actual = await probeDurationMs(ffmpeg, joined)
+    if (/non.?monoton/i.test(j.log ?? '') || actual === undefined || !withinJoinTolerance(actual, planned, list.length - 1)) {
+      console.error(`[ffmpeg] exact join off: planned ${planned} ms, got ${actual} ms`)
+      await cleanUp()
+      return { ok: false, error: 'Exact cut came out wrong' }
+    }
+    try {
+      await rename(joined, dst)
+    } catch (err) {
+      console.error('[ffmpeg] moving the exact cut into place failed', err)
+      await cleanUp()
+      return { ok: false, error: 'Could not save the trimmed file' }
+    }
+    await cleanUp()
+    return { ok: true }
   } finally {
     cutJobRunning = false
   }

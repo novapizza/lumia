@@ -28,3 +28,22 @@ export function fpsFromFfmpegInfo(text: string): number | undefined {
   const fps = Math.round(Number(m[1]))
   return fps >= 1 && fps <= 240 ? fps : undefined
 }
+
+// Bits-per-pixel-per-frame quality factor for recordings (moved here from
+// RecorderHost, 2026-12-02: the exact cut's re-encoded heads size their
+// bitrate from it). The previous 0.25 @ 60 fps asked for ~28 Mbps on a
+// 1932×970 region and produced ~250 MB per 2 min of mostly-static UI. 0.08 @
+// 30 fps puts 1920×1080 at ≈5 Mbps and 2560×1440 at ≈8.8 Mbps; text stays
+// legible because the track is hinted as 'detail' (RecorderHost's
+// buildOutputStream). The MediaRecorder default (~2.5 Mbps regardless of
+// resolution) is too low for high-DPI UI text, hence the explicit value.
+const VIDEO_QUALITY_FACTOR = 0.08
+// Hard ceiling so 4K/5K screens don't ask for more than screen content needs.
+const VIDEO_BITRATE_CAP = 12_000_000
+const VIDEO_BITRATE_FLOOR = 2_000_000
+
+/** The recorder's video bitrate for a frame size and rate. */
+export function computeVideoBitrate(width: number, height: number, fps: number): number {
+  const raw = Math.round(width * height * fps * VIDEO_QUALITY_FACTOR)
+  return Math.max(VIDEO_BITRATE_FLOOR, Math.min(VIDEO_BITRATE_CAP, raw))
+}

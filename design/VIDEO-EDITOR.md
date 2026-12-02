@@ -1,6 +1,6 @@
 # Video editor design pass
 
-Status: built and locked in (2026-11-23). Keyframes and the exact cut are a todo (below). The sections below record the
+Status: built and locked in (2026-11-23). Keyframes and the exact cut, once a todo, are done (2026-12-01 / 02, below). The sections below record the
 design as approved on 2026-11-22; **As built** (next) says where it ended up after the day's tries, and wins where they
 differ. The image editor: `IMAGE-EDITOR.md`.
 
@@ -139,21 +139,25 @@ along: scrubbing that keeps showing frames, and a tighter trim cut.
 ## Cuts (2026-11-30 / 12-01)
 
 What for (Jasper): dead space in the middle of a recording, not only at its
-start or end, cut out by hand or by sound. Lossless, so a cut lands on a
-keyframe (within 0.5 s); frame-exact cuts were weighed and left for later
-(Todo).
+start or end, cut out by hand or by sound. Every kept piece starts at its
+handle since 2026-12-02 (the exact cut, `design/EXACT-CUT.md`); before, a
+lossless cut landed on the keyframe before it.
 
 - **Model**: the trim (start, end) plus cuts between them; what's kept is
   the pieces in between (`shared/video-cuts.ts`, unit-tested). A kept piece
-  is at least 0.25 s, a cut at least 0.5 s (and as wide on screen as its two
-  handles), the whole trim at least 0.5 s. Cuts closer than a piece merge; a
+  is at least 0.25 s, a cut at least 0.25 s (2026-12-01; 0.5 s before; a new
+  X cut also as wide on screen as its two handles), the whole trim at least
+  0.5 s. Cuts closer than a piece merge; a
   cut within a piece of the start or end moves that edge instead.
 - **Look** (mockup `.superpowers/brainstorm/75146-1796044908/content/middle-cut-c-v5.html`,
   Jasper's corrections on it): each kept piece has its own purple frame (the
   6px bars above and below the strip); a cut is washed like the trimmed-off
-  ends, frames and waveform; its sides are the pieces' own handles, 6px (half
-  the trim handles' 12px), with the grip line, on the cut's side, rounded
-  toward it. The playhead at a piece's end is drawn left of its time, against
+  ends, frames and waveform; its sides are the pieces' own handles, 4px
+  (2026-12-02; 6px, half the trim handles' 12px, before), with the grip
+  line, on the cut's side, rounded toward it. A cut narrower on screen than
+  its two handles gets handles half its width each, at least 2px, without
+  the grip below 4px, so they never overlap; zooming in (below) gives them
+  their width back. The playhead at a piece's end is drawn left of its time, against
   the handle's inner edge. While a handle is dragged each piece shows its own
   length.
 - **Rules like the trim**: the playhead never stands inside a cut (a click
@@ -175,9 +179,15 @@ keyframe (within 0.5 s); frame-exact cuts were weighed and left for later
   clip's own, the split between room noise and voice in its levels (Otsu's
   method on the trim's level bytes, the middle of an empty gap), kept within
   -45 to -25 dB, -30 dB without a clear split; a global setting was tried and
-  dropped. Silence = at or under it for 1 s or more, 0.25 s kept next to the
-  sound (none at the trim's edges; levels that stop up to 0.25 s short of the
-  file still reach its end). While on: the waveform shows even muted, a solid
+  dropped. Silence = at or under it for 0.5 s or more (1 s until
+  2026-12-01), 0.1 s kept next to the sound (a try, 2026-12-01: 0.25 s
+  before, 0.05 s tried; none at the trim's edges; levels that stop up to a
+  piece short of the file still reach its end); a blip over the line no
+  longer than that padding doesn't split a pause (a 1.08 s pause was missed
+  over one 50 ms slot a hair above the line). Run again: it rebuilds from
+  the hand cuts, the edges it moved come back and the line starts where it
+  was left; edges and cut handles dragged by hand stay put
+  (`design/AUTO-CUT-REDO.md`). While on: the waveform shows even muted, a solid
   2px red line (`danger`) across it at the threshold with its dB at the right
   end (accent, dotted and dashed were tried) drags up / down and the cuts
   follow live on top of the edit from when it was turned on; hand edits are
@@ -185,10 +195,16 @@ keyframe (within 0.5 s); frame-exact cuts were weighed and left for later
   the button again turns it off and keeps the cuts; Trim and Reset too.
 - **Mute**: M (changeable); the choice is remembered for the next video
   (`lumia:video-muted`).
-- **Saving**: `video:trim` takes the cuts; main tidies them the same way,
-  trims each kept piece to a hidden part file, then joins them with ffmpeg's
-  `concat` demuxer (`cutWebm`; added to both minimal builds). The card's
-  length subtracts the cuts.
+- **Saving**: `video:trim` takes the cuts; main tidies them the same way.
+  Since 2026-12-02 each piece's start is re-encoded up to the next keyframe
+  and joined with the copied rest (`cutWebmExact`, `design/EXACT-CUT.md`);
+  the keyframe cut (each kept piece trimmed to a hidden part file, joined with
+  ffmpeg's `concat` demuxer, `cutWebm`) is the fallback. The card's length
+  subtracts the cuts.
+- **Zoom** (2026-12-01, `design/FILMSTRIP-ZOOM.md`): ⌘-scroll zooms the
+  strip around the pointer, down to one waveform bar per 50 ms level slot
+  (about 18 s across the default window, whatever the clip's length); plain
+  scroll pans; a bar under the strip shows the view.
 
 ## Measuring the keyframes
 
@@ -202,6 +218,11 @@ wider spacings follow: 0.25 s 13.3 MB (+62% vs 1 s), 0.5 s 10.3 MB (+26%),
 1 s 8.2 MB. Jasper picked 0.5 s. A real same-30 s check can still confirm
 it.
 
+Back to 1 s on 2026-12-02 (Jasper): with the exact cut, spacing no longer
+sets the trim's precision, only how much each cut re-encodes (up to about
+1.1 s) and how far a seek decodes; about 20% smaller files than 0.5 s by
+the estimate above.
+
 ## Left to the builder
 
 - Exact Tailwind classes within these rules; the hover rules decide the
@@ -212,7 +233,5 @@ it.
 ## Todo (Jasper, 2026-11-22: "save this as todo")
 
 - ~~Keyframes every 0.25s~~: done as 0.5 s (2026-12-01, Measuring the
-  keyframes).
-- **Exact trim cut** (WebCodecs re-encode of the stretch from each piece's
-  start to its next keyframe, stitched to the copied rest; needs a small JS
-  WebM reader / writer). Later project.
+  keyframes), back to 1 s with the exact cut (2026-12-02).
+- ~~Exact trim cut~~: built 2026-12-02 (`design/EXACT-CUT.md`).

@@ -231,8 +231,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
   // Video file actions (operate on saved recording files)
   videoSaveAs:   (filePath: string) => ipcRenderer.invoke('video:save-as', filePath),
   videoCopyFile: (filePath: string) => ipcRenderer.invoke('video:copy-file', filePath),
-  videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, cuts?: { startMs: number; endMs: number }[]) =>
-    ipcRenderer.invoke('video:trim', historyId, startMs, endMs, thumbnailDataUrl, cuts),
+  videoTrim: (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, cuts?: { startMs: number; endMs: number; auto?: true; pinStart?: true; pinEnd?: true }[], exactJobId?: string, meta?: { autoEdges?: { startMs?: number; endMs?: number; startCuts?: { startMs: number; endMs: number }[]; endCuts?: { startMs: number; endMs: number }[]; startPinned?: true; endPinned?: true }; autoByte?: number }) =>
+    ipcRenderer.invoke('video:trim', historyId, startMs, endMs, thumbnailDataUrl, cuts, exactJobId, meta),
+  // Exact cut (2026-12-02, design/EXACT-CUT.md): main extracts the raw video
+  // around each piece's start, the editor window sends the re-encoded heads.
+  videoExactPrep: (historyId: string, pieces: { sMs: number; eMs: number }[]) =>
+    ipcRenderer.invoke('video:exact-prep', historyId, pieces),
+  videoExactHead: (jobId: string, index: number, pMs: number, kMs: number | null, bytes: Uint8Array | null) =>
+    ipcRenderer.invoke('video:exact-head', jobId, index, pMs, kMs, bytes),
+  videoExactCancel: (jobId: string) => ipcRenderer.invoke('video:exact-cancel', jobId),
   videoClearTrim: (historyId: string, thumbnailDataUrl?: string) =>
     ipcRenderer.invoke('video:clear-trim', historyId, thumbnailDataUrl),
   videoUploadR2: (filePath: string) => ipcRenderer.invoke('video:upload-r2', filePath),

@@ -1,10 +1,10 @@
 import { captureBarTop } from '../shared/capture-bar'
 import { resolveCaptureSource, globalRect } from './capture-source'
 import type { CaptureSource } from './types'
-import { BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, screen } from 'electron'
+import { app, BrowserWindow, clipboard, desktopCapturer, dialog, ipcMain, screen } from 'electron'
 import { basename, dirname, extname, join, normalize, resolve as resolvePath } from 'path'
-import { createWriteStream, type WriteStream } from 'fs'
-import { copyFile, mkdir, stat, statfs, unlink } from 'fs/promises'
+import { createWriteStream, unlinkSync, type WriteStream } from 'fs'
+import { copyFile, mkdir, stat, statfs, unlink, writeFile } from 'fs/promises'
 import { execFile } from 'child_process'
 import { randomUUID } from 'crypto'
 import {
@@ -36,8 +36,10 @@ import { openAnnotation, closeAnnotation, destroyAnnotation, isAnnotationOpen, s
 import { forceWindowsExcludeFromCapture, focusOwnWindowForeground } from './native-input'
 import { getSinglePickTarget } from './window-list'
 import { getWatermarkMarks } from './watermark'
-import { remuxWebmInPlace, cutWebm, isTrimRunning, probeWebmDurationMs } from './ffmpeg-remux'
+import { remuxWebmInPlace, cutWebm, cutWebmExact, runFfmpeg, isTrimRunning, probeWebmDurationMs, type ExactPart } from './ffmpeg-remux'
 import { normalizeEdit, keptPieces, type Cut } from '../shared/video-cuts'
+import { planPiece } from '../shared/exact-cut'
+import { extractVideoArgs, EXTRACT_REACH_MS } from './exact-cut-args'
 import { formatDuration } from '../src/utils/captureLabels'
 
 /** One `[record-trace]` line per recording start (2026-11-24): ms since the
@@ -1068,6 +1070,56 @@ export function requestStop() {
 
 /** Shortest trim we accept — anything below is almost certainly a misclick. */
 const MIN_TRIM_MS = 500
+
+/** An exact cut in the making (2026-12-02, design/EXACT-CUT.md): main
+ *  extracts the raw video around each kept piece's start, the editor window
+ *  re-encodes the heads and sends them back, then `video:trim` joins them.
+ *  Its files are hidden beside the recording and go with the job. */
+interface ExactJob {
+  historyId: string
+  pieces: { sMs: number; eMs: number }[]
+  /** The extract per piece, for the editor window to read. */
+  sources: string[]
+  /** Per piece: the keyframes around its start and its head video (null:
+   *  the piece starts on a keyframe, no head). */
+  heads: Map<number, { pMs: number; kMs: number | null; video: string | null }>
+  files: string[]
+}
+const exactJobs = new Map<string, ExactJob>()
+/** A head is at most a couple of seconds of video. */
+const MAX_HEAD_BYTES = 64 * 1024 * 1024
+
+function dropExactJob(id: string, sync = false): void {
+  const job = exactJobs.get(id)
+  if (!job) return
+  exactJobs.delete(id)
+  for (const f of job.files) {
+    // At quit the process may end before an async unlink runs.
+    if (sync) { try { unlinkSync(f) } catch { /* not there */ } }
+    else void unlink(f).catch(() => { /* not there */ })
+  }
+}
+
+/** The job's parts for this edit, or null when it doesn't match it (other
+ *  pieces, a head missing). */
+function exactPartsFor(job: ExactJob, historyId: string, pieces: Cut[]): ExactPart[] | null {
+  if (job.historyId !== historyId || job.pieces.length !== pieces.length) return null
+  const parts: ExactPart[] = []
+  for (let i = 0; i < pieces.length; i++) {
+    const want = job.pieces[i]
+    const piece = pieces[i]
+    if (Math.abs(want.sMs - piece.startMs) > 1 || Math.abs(want.eMs - piece.endMs) > 1) return null
+    const h = job.heads.get(i)
+    if (!h) return null
+    const plan = planPiece(piece.startMs, piece.endMs, h.pMs, h.kMs)
+    if (plan.head) {
+      if (!h.video) return null
+      parts.push({ kind: 'head', video: h.video, pMs: h.pMs, fromMs: plan.head.fromMs, toMs: plan.head.toMs })
+    }
+    if (plan.tail) parts.push({ kind: 'tail', fromMs: plan.tail.fromMs, toMs: plan.tail.toMs })
+  }
+  return parts
+}
 /** Free space required on top of the original's size before trimming. */
 const DISK_HEADROOM_BYTES = 50 * 1024 * 1024
 
@@ -1167,13 +1219,93 @@ export function setupVideoActions() {
 
   // `cuts` (2026-11-30): stretches taken out between start and end; the kept
   // pieces are cut one by one and joined (cutWebm), all lossless.
-  ipcMain.handle('video:trim', async (_e, historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, rawCuts?: unknown) => {
+  // Exact cut (2026-12-02): the raw video around each kept piece's start,
+  // for the editor window to re-encode the heads from.
+  app.on('will-quit', () => { for (const id of [...exactJobs.keys()]) dropExactJob(id, true) })
+  ipcMain.handle('video:exact-prep', async (_e, historyId: string, rawPieces: unknown) => {
+    if (typeof historyId !== 'string' || !Array.isArray(rawPieces) || rawPieces.length === 0 || rawPieces.length > 501) {
+      return { ok: false, error: 'Invalid request' }
+    }
+    const pieces = rawPieces.filter((p): p is { sMs: number; eMs: number } =>
+      !!p && Number.isFinite(p.sMs) && Number.isFinite(p.eMs) && p.sMs >= 0 && p.eMs > p.sMs)
+    if (pieces.length !== rawPieces.length) return { ok: false, error: 'Invalid request' }
+    if (isTrimRunning()) return { ok: false, error: 'Another trim is already running' }
+    const item = getHistoryStore()?.get(historyId)
+    if (!item || item.type !== 'recording' || !item.filePath) return { ok: false, error: 'Recording not found' }
+    const original = resolvePath(normalize(item.filePath))
+    if (!isAllowedPath(original)) return { ok: false, error: OUTSIDE_FOLDERS }
+    for (const [id, j] of exactJobs) if (j.historyId === historyId) dropExactJob(id)
+    const jobId = randomUUID()
+    const job: ExactJob = { historyId, pieces, sources: [], heads: new Map(), files: [] }
+    exactJobs.set(jobId, job)
+    const stem = basename(original, extname(original) || '.webm')
+    for (let i = 0; i < pieces.length; i++) {
+      const { sMs, eMs } = pieces[i]
+      const dst = join(dirname(original), `.${stem}-exact-${jobId.slice(0, 8)}-src${i}.webm`)
+      job.files.push(dst)
+      const r = await runFfmpeg(extractVideoArgs(original, dst, sMs, Math.min(eMs, sMs + EXTRACT_REACH_MS)), 'exact extract')
+      if (!exactJobs.has(jobId)) { void unlink(dst).catch(() => { /* cancelled */ }); return { ok: false, error: 'Cancelled' } }
+      if (!r.ok) { dropExactJob(jobId); return { ok: false, error: r.error ?? 'Could not read the recording' } }
+      job.sources.push(dst)
+    }
+    return { ok: true, jobId, sources: job.sources.map((path, index) => ({ index, path })) }
+  })
+
+  // A head from the editor window (null bytes: the piece starts on a keyframe).
+  ipcMain.handle('video:exact-head', async (_e, jobId: string, index: number, pMs: number, kMs: number | null, bytes: unknown) => {
+    const job = typeof jobId === 'string' ? exactJobs.get(jobId) : undefined
+    if (!job || !Number.isInteger(index) || index < 0 || index >= job.sources.length) return { ok: false }
+    if (!Number.isFinite(pMs) || (kMs !== null && !Number.isFinite(kMs))) return { ok: false }
+    if (bytes === null) { job.heads.set(index, { pMs, kMs, video: null }); return { ok: true } }
+    if (!(bytes instanceof Uint8Array) || bytes.length === 0 || bytes.length > MAX_HEAD_BYTES) return { ok: false }
+    const path = job.sources[index].replace(/-src(\d+)\.webm$/, '-head$1.webm')
+    job.files.push(path)
+    try {
+      await writeFile(path, bytes)
+    } catch (err) {
+      console.error('[video:exact-head] could not write the head', err)
+      return { ok: false }
+    }
+    if (!exactJobs.has(jobId)) { void unlink(path).catch(() => { /* cancelled */ }); return { ok: false } }
+    job.heads.set(index, { pMs, kMs, video: path })
+    return { ok: true }
+  })
+
+  ipcMain.handle('video:exact-cancel', (_e, jobId: string) => {
+    if (typeof jobId === 'string') dropExactJob(jobId)
+  })
+
+  const runVideoTrim = async (historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, rawCuts?: unknown, exactJobId?: unknown, rawMeta?: unknown) => {
     if (typeof historyId !== 'string' || !Number.isFinite(startMs) || !Number.isFinite(endMs)) {
       return { ok: false, error: 'Invalid trim request' }
     }
+    // Only the fields a cut has: `auto` (Auto cut made it, 2026-12-02) when true.
     const cutsIn: Cut[] = Array.isArray(rawCuts)
       ? rawCuts.filter((c): c is Cut => !!c && Number.isFinite(c.startMs) && Number.isFinite(c.endMs)).slice(0, 500)
+        .map(c => ({
+          startMs: c.startMs, endMs: c.endMs, ...(c.auto === true ? { auto: true as const } : {}),
+          ...(c.pinStart === true ? { pinStart: true as const } : {}), ...(c.pinEnd === true ? { pinEnd: true as const } : {}),
+        }))
       : []
+    // Auto cut's remembered edges and level (design/AUTO-CUT-REDO.md).
+    const meta = (rawMeta && typeof rawMeta === 'object' ? rawMeta : {}) as {
+      autoEdges?: { startMs?: unknown; endMs?: unknown; startCuts?: unknown; endCuts?: unknown; startPinned?: unknown; endPinned?: unknown }; autoByte?: unknown
+    }
+    const edgeOk = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0
+    const handCuts = (v: unknown): Cut[] => Array.isArray(v)
+      ? v.filter((c): c is Cut => !!c && edgeOk(c.startMs) && edgeOk(c.endMs) && c.endMs > c.startMs).slice(0, 500)
+        .map(c => ({ startMs: Math.round(c.startMs), endMs: Math.round(c.endMs) }))
+      : []
+    const startCuts = handCuts(meta.autoEdges?.startCuts)
+    const endCuts = handCuts(meta.autoEdges?.endCuts)
+    const autoEdges = {
+      ...(edgeOk(meta.autoEdges?.startMs) ? { startMs: Math.round(meta.autoEdges.startMs), ...(startCuts.length ? { startCuts } : {}) } : {}),
+      ...(edgeOk(meta.autoEdges?.endMs) ? { endMs: Math.round(meta.autoEdges.endMs), ...(endCuts.length ? { endCuts } : {}) } : {}),
+      // Edges set by hand: Auto cut leaves them where they are (2026-12-02).
+      ...(meta.autoEdges?.startPinned === true ? { startPinned: true as const } : {}),
+      ...(meta.autoEdges?.endPinned === true ? { endPinned: true as const } : {}),
+    }
+    const autoByte = Number.isInteger(meta.autoByte) && (meta.autoByte as number) >= 0 && (meta.autoByte as number) <= 255 ? meta.autoByte as number : undefined
     const edit = normalizeEdit({ startMs: Math.max(0, startMs), endMs, cuts: cutsIn })
     startMs = edit.startMs
     endMs = edit.endMs
@@ -1211,8 +1343,22 @@ export function setupVideoActions() {
     const stem = basename(original, ext)
     const dst = join(dirname(original), `${stem}-trimmed-${Date.now().toString(36)}${ext}`)
 
-    const res = await cutWebm(original, dst, keptPieces(edit))
-    if (!res.ok) return { ok: false, error: res.error ?? 'Trim failed' }
+    // Exact cut first when the editor window made the heads; anything off
+    // falls back to the keyframe cut (the editor says so in a toast).
+    let exact = false
+    const job = typeof exactJobId === 'string' ? exactJobs.get(exactJobId) : undefined
+    if (job) {
+      const parts = exactPartsFor(job, historyId, keptPieces(edit))
+      if (!parts) console.error('[video:trim] exact job does not match the edit')
+      else {
+        const r = await cutWebmExact(original, dst, parts)
+        exact = r.ok
+        if (!r.ok) console.error('[video:trim] exact cut fell back:', r.error)
+      }
+      dropExactJob(exactJobId as string)
+    }
+    const res = exact ? { ok: true, firstSnapMs: 0 } : await cutWebm(original, dst, keptPieces(edit))
+    if (!res.ok) return { ok: false, error: ('error' in res && res.error) || 'Trim failed' }
 
     // Where the clip really starts: the first piece's output length minus
     // what was asked for is how far back the keyframe snap went.
@@ -1221,14 +1367,27 @@ export function setupVideoActions() {
     const fresh = store.get(historyId) ?? item
     const updated = store.update(historyId, {
       annotatedFilePath: dst,
-      trim: { startMs, endMs, actualStartMs, ...(cuts.length ? { cuts } : {}) },
+      trim: {
+        startMs, endMs, actualStartMs, ...(cuts.length ? { cuts } : {}), ...(exact ? { exact: true } : {}),
+        ...(Object.keys(autoEdges).length ? { autoEdges } : {}),
+        ...(autoByte !== undefined ? { autoByte } : {}),
+      },
       // Cached links point at the untrimmed file — drop them so the next
       // Share uploads the trimmed clip and returns a new link.
       uploads: [],
       thumbnailFile: writeThumbnailFromDataUrl(historyId, thumbnailDataUrl, fresh.thumbnailFile) ?? fresh.thumbnailFile,
     })
     if (fresh.annotatedFilePath && fresh.annotatedFilePath !== dst) void removeTrimmedFile(fresh.annotatedFilePath)
-    return { ok: true, item: updated && resolveThumbnailUrl(updated) }
+    return { ok: true, item: updated && resolveThumbnailUrl(updated), exact }
+  }
+  // An exact job's files go with the trim whichever way it ends (an early
+  // "too short" / "no disk space" return left hundreds of MB until quit).
+  ipcMain.handle('video:trim', async (_e, historyId: string, startMs: number, endMs: number, thumbnailDataUrl?: string, rawCuts?: unknown, exactJobId?: unknown, rawMeta?: unknown) => {
+    try {
+      return await runVideoTrim(historyId, startMs, endMs, thumbnailDataUrl, rawCuts, exactJobId, rawMeta)
+    } finally {
+      if (typeof exactJobId === 'string') dropExactJob(exactJobId)
+    }
   })
 
   ipcMain.handle('video:clear-trim', async (_e, historyId: string, thumbnailDataUrl?: string) => {
