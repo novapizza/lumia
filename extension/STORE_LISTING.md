@@ -111,6 +111,15 @@ Used to periodically reconnect the background service worker to the local Lumia
 desktop app if the WebSocket connection to it drops.
 ```
 
+`storage`
+```
+Keeps the theme colours sent by the local Lumia desktop app (light or dark, and
+the user's accent) in chrome.storage.local, so the popup, the on-page status
+toast and the part-of-page picker look like the app even before it reconnects
+after a browser restart. Nothing else is stored: no page content, URLs or
+browsing data, and the stored colours never leave the browser.
+```
+
 **Are you using remote code?**  → **No** (all code is in the package).
 
 **Data usage** — what the item handles / collects:
