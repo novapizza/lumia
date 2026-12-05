@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { useDialogFocus } from '../hooks/useDialogFocus'
 import { BUTTON, ACCENT_BUTTON } from './button-classes'
 
 /** After Settings › General › Save to changed the folder (2026-11-27): the
@@ -13,6 +14,7 @@ export function MoveFilesDialog({ count, from, to, onKeep, onMove }: {
   onKeep: () => void
   onMove: () => void
 }) {
+  const boxRef = useDialogFocus<HTMLDivElement>()
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return
@@ -26,7 +28,7 @@ export function MoveFilesDialog({ count, from, to, onKeep, onMove }: {
   const one = count === 1
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-scrim">
-      <div role="dialog" aria-modal="true" aria-labelledby="move-files-title" className="w-[400px] max-w-[calc(100vw-32px)] rounded-lg bg-elevated border border-line p-3 flex flex-col gap-3">
+      <div ref={boxRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="move-files-title" className="w-[400px] max-w-[calc(100vw-32px)] rounded-lg bg-elevated border border-line p-3 flex flex-col gap-3 focus-visible:outline-none">
         <div className="flex flex-col gap-2">
           <h2 id="move-files-title" className="text-sm font-semibold text-fg">Move your files?</h2>
           <p className="text-xs text-fg-secondary">

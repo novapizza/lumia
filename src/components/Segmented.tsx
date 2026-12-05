@@ -22,6 +22,8 @@ import { Icon } from './Icon'
  *  So an icon or label is white only where it's over purple, at every
  *  moment of the slide (it used to turn white at once and flash on the
  *  white track in light mode before the pill arrived). */
+/* Labels never wrap (2026-12-05, STYLEGUIDE › Single select, from the Nova
+   guide): both label layers are whitespace-nowrap. */
 /** Equal columns as wide as the widest option: an auto-sized grid's `1fr`
  *  columns each take the largest item's width. */
 const EQUAL_ROW = 'inline-grid grid-flow-col auto-cols-fr'
@@ -98,7 +100,7 @@ export function Segmented<K extends string>({ value, onChange, options, stretch,
             data-tip={tip ?? (label ? undefined : title)}
             aria-label={title ?? label}
             aria-pressed={active}
-            className={`relative h-full inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-medium ${
+            className={`relative h-full inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-medium whitespace-nowrap ${
               stretch ? 'flex-1 px-2' : label && !square ? 'px-2' : 'w-7'
             } ${disabled ? 'text-fg-disabled' : active ? 'text-fg-secondary' : 'text-fg-secondary hover:text-fg'}`}
           >
@@ -120,7 +122,7 @@ export function Segmented<K extends string>({ value, onChange, options, stretch,
           {options.map(({ key, label, icon, content, square }) => (
             <span
               key={key}
-              className={`h-full inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-medium ${stretch ? 'flex-1 px-2' : `flex-shrink-0 ${label && !square ? 'px-2' : 'w-7'}`}`}
+              className={`h-full inline-flex items-center justify-center gap-1.5 rounded-md text-xs font-medium whitespace-nowrap ${stretch ? 'flex-1 px-2' : `flex-shrink-0 ${label && !square ? 'px-2' : 'w-7'}`}`}
             >
               {content ?? (icon && <Icon name={icon} className="text-[16px]" />)}
               {label}

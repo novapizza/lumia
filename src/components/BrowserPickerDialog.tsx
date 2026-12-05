@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react'
 
 import { Icon } from './Icon'
+import { useDialogFocus } from '../hooks/useDialogFocus'
 import { BUTTON } from './button-classes'
 import { MessageBox } from './MessageBox'
 
@@ -23,6 +24,7 @@ interface Props {
  * that browser (which then focuses itself and shows its in-page overlay).
  */
 export default function BrowserPickerDialog({ onClose }: Props) {
+  const boxRef = useDialogFocus<HTMLDivElement>()
   const [previews, setPreviews] = useState<BrowserPreview[] | null>(null)
   const [starting, setStarting] = useState<number | null>(null)
   const [error, setError] = useState('')
@@ -68,7 +70,7 @@ export default function BrowserPickerDialog({ onClose }: Props) {
       className="fixed inset-0 bg-scrim flex items-center justify-center z-[60]"
       onClick={e => { if (e.target === e.currentTarget) onClose() }}
     >
-      <div role="dialog" aria-modal="true" aria-labelledby="browser-picker-title" className="w-[560px] max-w-[calc(100vw-32px)] rounded-lg bg-elevated border border-line p-3 flex flex-col gap-3">
+      <div ref={boxRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="browser-picker-title" className="w-[560px] max-w-[calc(100vw-32px)] rounded-lg bg-elevated border border-line p-3 flex flex-col gap-3 focus-visible:outline-none">
         <div className="flex flex-col gap-2">
           <h2 id="browser-picker-title" className="text-sm font-semibold text-fg">Choose a browser</h2>
           <p className="text-xs text-fg-secondary">Lumia Scroll Capture is running in several browsers. Pick the tab to capture.</p>

@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react'
 
+import { useDialogFocus } from '../hooks/useDialogFocus'
 import { BUTTON, ACCENT_BUTTON } from './button-classes'
 import { MessageBox } from './MessageBox'
 
@@ -15,6 +16,7 @@ import { MessageBox } from './MessageBox'
  */
 export function PrintScreenPromptDialog() {
   const [open, setOpen] = useState(false)
+  const boxRef = useDialogFocus<HTMLDivElement>(open)
   const [busy, setBusy] = useState(false)
   const [warning, setWarning] = useState('')
   const [detail, setDetail] = useState('')
@@ -72,7 +74,7 @@ export function PrintScreenPromptDialog() {
   // framed buttons with the main one in accent.
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center bg-scrim">
-      <div role="dialog" aria-modal="true" aria-labelledby="printscreen-title" className="w-[400px] max-w-[calc(100vw-32px)] rounded-lg bg-elevated border border-line p-3 flex flex-col gap-3">
+      <div ref={boxRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="printscreen-title" className="w-[400px] max-w-[calc(100vw-32px)] rounded-lg bg-elevated border border-line p-3 flex flex-col gap-3 focus-visible:outline-none">
         <div className="flex flex-col gap-2">
           <h2 id="printscreen-title" className="text-sm font-semibold text-fg">Use PrintScreen?</h2>
           <p className="text-xs text-fg-secondary">
