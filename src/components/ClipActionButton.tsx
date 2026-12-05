@@ -1,5 +1,6 @@
 import { type MouseEvent as ReactMouseEvent } from 'react'
 import { Icon } from './Icon'
+import { BARE_DANGER_ICON_BUTTON } from './button-classes'
 
 /** An action on one clip (Copy, Upload / Copy link, Download, Delete), shown when the
  *  pointer is over the clip: a grid card's hover buttons and a list row's
@@ -44,7 +45,7 @@ export function ClipActionButton({ icon, label, onClick, spinning, bare, unavail
       // (2026-11-22; icon only, then fill only, before). The border is
       // there, transparent, at rest, so nothing moves. Bare buttons rested at text-fg from 2026-11-21 until
       // this. No hover when it can't run.
-      className={`w-8 h-8 rounded-lg flex items-center justify-center ${unavailable ? 'text-fg-disabled' : danger ? 'text-fg-secondary hover:text-danger-text' : 'text-fg-secondary hover:text-fg'} ${bare ? (unavailable ? '' : 'border border-transparent hover:bg-toolbar-hover hover:border-line-subtle') : `border bg-toolbar border-line-strong ${unavailable ? '' : 'hover:bg-toolbar-hover'}`}`}
+      className={bare && danger && !unavailable ? BARE_DANGER_ICON_BUTTON : `w-8 h-8 rounded-lg flex items-center justify-center ${unavailable ? 'text-fg-disabled' : danger ? 'text-fg-secondary hover:text-danger-text' : 'text-fg-secondary hover:text-fg'} ${bare ? (unavailable ? '' : 'border border-transparent hover:bg-toolbar-hover hover:border-line-subtle') : `border bg-toolbar border-line-strong ${unavailable ? '' : 'hover:bg-toolbar-hover'}`}`}
       data-tip={noTip ? undefined : label}
       aria-label={label}
     >

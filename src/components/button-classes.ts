@@ -43,6 +43,12 @@ export const DANGER_ICON_BUTTON =
 export const BARE_ICON_BUTTON =
   'w-8 h-8 inline-flex items-center justify-center rounded-lg flex-shrink-0 border border-transparent text-fg-secondary hover:bg-toolbar-hover hover:border-line-subtle hover:text-fg'
 
+/** A row's delete (2026-12-05, from the Nova guide): BARE_ICON_BUTTON whose
+ *  icon turns plain danger-text under the pointer. The list rows' Delete
+ *  (ClipActionButton `bare danger`) draws through it. */
+export const BARE_DANGER_ICON_BUTTON =
+  'w-8 h-8 inline-flex items-center justify-center rounded-lg flex-shrink-0 border border-transparent text-fg-secondary hover:bg-toolbar-hover hover:border-line-subtle hover:text-danger-text'
+
 /** The one main action of a screen (Settings' Connect, the editor's Apply
  *  trim): accent fill; disabled it falls back to a plain framed button. */
 export const ACCENT_BUTTON =
