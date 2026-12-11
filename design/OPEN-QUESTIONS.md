@@ -22,6 +22,10 @@ Every screen, modal and page Jasper hasn't reviewed yet (inventory 2026-11-25). 
 
 
 
+## Built, not tested
+
+- **Interface size** (2026-12-11, Settings › Appearance › Choose interface size; STYLEGUIDE › Settings › Interface size): checked in a hidden test harness on the built pages and on dev's two hosts (main window zoom, other windows at 1 after loads and reloads, traffic light and minimum size numbers, the editor's image 1:1 at 100% canvas zoom). Not yet in the running app, since a test launch would ask for screen recording. For Jasper on macOS: step through the four sizes in Settings and look at the traffic lights against the AppBar at each step (125% sits half a point off either way: y 26 rounds up from 25.5), the window growing at 125% and 150% and keeping its size going back, a region capture and a recording with drawing at 150% (overlay, toolbar, border and drawing layer at 100%), the editor at 150% (drawing lands under the pointer, pinch zoom on the canvas and the trim bar). Windows not run: the title bar overlay at 57 / 65 / 78px.
+
 ## Known bugs and outside work
 
 Everything built and waiting for a test was checked on macOS by Jasper and closed on 2026-12-02; the Windows checks were closed untested the same day. What's left isn't a test:
@@ -51,6 +55,8 @@ Everything built and waiting for a test was checked on macOS by Jasper and close
 - **Window corner radius**: set by eye for macOS 27 (21.1px); read it at runtime if other versions look off.
 - **Dashboard launcher removed** (DASHBOARD-TOP-SECTION.md): the extension setup help has no other UI ("Include Lumia's own window" is Settings › General › Show Lumia window since 2026-11-27).
 - **Workflow**: unreleased and unlinked, low priority until it ships; its copy and engine gaps wait (STYLEGUIDE › Open › Workflow).
+
+- **Interface size for the recording toolbar** (2026-12-11): it stays at 100% for now. Scaling it means a zoom on its window, its bounds (`TOOLBAR_W` / `TOOLBAR_H` and `TOOLBAR_BAR_INSET` in `video.ts`) times the size, and its top still lined up with the capture overlay's bar, which stays at 100%; and it needs its own dev host apart from the border and drawing layer, or those zoom with it.
 
 ## Questions for Jasper
 

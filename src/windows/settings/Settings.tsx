@@ -11,6 +11,7 @@ import { Group, Row, Select, Toggle } from '../../components/SettingsRows'
 import { codeToKey, conflictOf, eventToBinding, keyActions, keycapsOf, labelOf, modifierName, overridesOf, resolveKeymap, selectModifier, defaultKeymap, type EditorKind } from '../../lib/editor-keys'
 import { clampAccent, clampBase, ACCENT_PRESETS, LIGHT_BASE_PRESETS, DARK_BASE_PRESETS, DEFAULTS } from '../../../shared/theme-colors'
 import { OPEN_LUMIA_WHEN, RECORD_COUNTDOWNS, type OpenLumiaWhen } from '../../../shared/capture-settings'
+import { INTERFACE_SIZES, toInterfaceSize, type InterfaceSize } from '../../../shared/interface-size'
 import { useBadges, markNotesSeenSoon, downloadUpdate, installUpdate, refreshReleaseNotes } from '../../lib/app-badges'
 import { driveFolderLabel } from '../../lib/drive-folder-label'
 import { useTheme, useThemeMode } from '../../hooks/useTheme'
@@ -40,6 +41,7 @@ interface AppSettings {
   captureFolderPath: string
   trayActions: string[]
   showThemeButton: boolean
+  interfaceSize: InterfaceSize
   themeAccent: string | null
   themeLightBase: string | null
   themeDarkBase: string | null
@@ -65,10 +67,15 @@ const DEFAULT_SETTINGS: AppSettings = {
   captureFolderPath: '',
   trayActions: [],
   showThemeButton: true,
+  interfaceSize: 1,
   themeAccent: null,
   themeLightBase: null,
   themeDarkBase: null,
 }
+
+/** Choose interface size's segments: "100%" … "150%", keyed by the factor
+ *  as text (Segmented keys are strings). */
+const INTERFACE_SIZE_OPTIONS = INTERFACE_SIZES.map(z => ({ key: String(z), label: `${Math.round(z * 100)}%` }))
 
 // Swatch names (tooltips) for the presets in shared/theme-colors.ts, in order.
 const named = (values: string[], names: string[]) => values.map((value, i) => ({ value, name: names[i] }))
@@ -254,6 +261,7 @@ export default function Settings() {
         captureFolderPath: s.captureFolderPath ?? '',
         trayActions: Array.isArray(s.trayActions) ? s.trayActions : [],
         showThemeButton: s.showThemeButton !== false,
+        interfaceSize: toInterfaceSize(s.interfaceSize),
         themeAccent: s.themeAccent ?? null,
         themeLightBase: s.themeLightBase ?? null,
         themeDarkBase: s.themeDarkBase ?? null,
@@ -285,6 +293,11 @@ export default function Settings() {
       previewFrame.current = null
       window.electronAPI?.previewThemePick(key, hex)
     })
+  }
+  // Main zooms the window at once (applyInterfaceSize).
+  const pickInterfaceSize = (z: InterfaceSize) => {
+    update('interfaceSize', z)
+    void window.electronAPI?.setSetting('interfaceSize', z)
   }
   const pickAccent = useCallback((v: string | null) => setThemePick('themeAccent', v), [])
   const pickLightBase = useCallback((v: string | null) => setThemePick('themeLightBase', v), [])
@@ -721,6 +734,18 @@ export default function Settings() {
             {/* Custom themes (2026-11-22): accent, then a base per mode.
                 Light or dark itself is the AppBar's moon / sun. */}
             <Group>
+              {/* The main window's zoom (2026-12-11): main applies it at
+                  once, the window grows if it's under the new minimum. */}
+              <Row label="Choose interface size" description="Makes text, icons and controls larger.">
+                <div className="flex items-center gap-3">
+                  {settings.interfaceSize !== 1 && <ResetButton label="interface size" onClick={() => pickInterfaceSize(1)} />}
+                  <Segmented<string>
+                    value={String(settings.interfaceSize)}
+                    onChange={k => pickInterfaceSize(toInterfaceSize(Number(k)))}
+                    options={INTERFACE_SIZE_OPTIONS}
+                  />
+                </div>
+              </Row>
               {/* The app bar's moon / sun (2026-11-25): hidden, the mode
                   theme is picked in the row below instead. */}
               <Row label="Show theme button" description="Switches light and dark in the app bar.">
