@@ -57,6 +57,8 @@ import { autoUpdater } from 'electron-updater'
 import log from 'electron-log'
 import { dockTrace } from './dock-trace'
 import { captureBarTop } from '../shared/capture-bar'
+import { toInterfaceSize, trafficLightPosition, titleBarOverlayHeight, minWindowSize, growToMinimum } from '../shared/interface-size'
+import { DEV_SIDE_WINDOW_ORIGIN } from './load-route'
 import { LEVELS_MAX_BYTES } from '../shared/audio-levels'
 import { recordingLengthMs } from '../src/utils/captureLabels'
 import { parseReleaseNotes, feedUrlFromAppUpdateYml, type Release } from '../shared/release-notes'
@@ -809,7 +811,38 @@ function applyThemeChrome(mode: ThemeMode = savedThemeMode(), picks: ThemePicks 
   const chrome = themeChrome(mode, picks)
   mainWindow.setBackgroundColor(chrome.background)
   if (process.platform === 'win32') {
-    mainWindow.setTitleBarOverlay({ color: chrome.toolbar, symbolColor: chrome.symbol, height: 52 })
+    mainWindow.setTitleBarOverlay({ color: chrome.toolbar, symbolColor: chrome.symbol, height: titleBarOverlayHeight(savedInterfaceSize()) })
+  }
+}
+
+/** Settings › Appearance › Choose interface size, as a zoom factor. */
+function savedInterfaceSize() {
+  return toInterfaceSize(getSettings().interfaceSize)
+}
+
+/** Apply the interface size to the main window (2026-12-11): its page zoom,
+ *  the native title bar controls centred on the zoomed AppBar, and a
+ *  minimum size that keeps the page's 900×600 CSS px. Only the main window
+ *  zooms: every other window is held at 1 (see web-contents-created). */
+function applyInterfaceSize(win: BrowserWindow | null = mainWindow) {
+  if (!win || win.isDestroyed()) return
+  const z = savedInterfaceSize()
+  win.webContents.setZoomFactor(z)
+  // Pinch never zooms the page off a step (the editor canvas and the trim
+  // bar handle their own pinch, as Ctrl+wheel events in the page).
+  void win.webContents.setVisualZoomLevelLimits(1, 1).catch(() => {})
+  if (process.platform === 'darwin') win.setWindowButtonPosition(trafficLightPosition(z))
+  if (process.platform === 'win32') {
+    const chrome = themeChrome(savedThemeMode(), getThemePicks())
+    win.setTitleBarOverlay({ color: chrome.toolbar, symbolColor: chrome.symbol, height: titleBarOverlayHeight(z) })
+  }
+  const { workArea } = screen.getDisplayMatching(win.getBounds())
+  const min = minWindowSize(z, workArea)
+  win.setMinimumSize(min.width, min.height)
+  // Grown only when under the new minimum; a bigger window keeps its size.
+  if (!win.isMaximized() && !win.isFullScreen()) {
+    const grown = growToMinimum(win.getBounds(), min, workArea)
+    if (grown) win.setBounds(grown)
   }
 }
 
@@ -837,13 +870,15 @@ function createMainWindow(startHidden = false): BrowserWindow {
       // y 19: the circles are 14px on current macOS, so y 20 sat them 1px
       // below the AppBar's centre (measured 2026-11-20). Still right at 53px
       // (2026-11-23): the AppBar centres in its top 52px, above its line.
-      trafficLightPosition: { x: 20, y: 19 }
+      trafficLightPosition: trafficLightPosition(savedInterfaceSize())
     } : isWin ? {
       titleBarStyle: 'hidden',
       titleBarOverlay: {
         color: chrome.toolbar, // matches the AppBar (bg-toolbar)
         symbolColor: chrome.symbol,
-        height: 52 // the AppBar's content height above its 1px edge line (the bar is 53px), as on macOS (2026-11-23; was 40)
+        // The AppBar's content height above its 1px edge line (the bar is
+        // 53px), as on macOS (2026-11-23; was 40), times the interface size.
+        height: titleBarOverlayHeight(savedInterfaceSize())
       }
     } : {}),
     webPreferences: {
@@ -857,6 +892,10 @@ function createMainWindow(startHidden = false): BrowserWindow {
   win.setMenu(null)
   // Before loadURL, so the preload's theme:initial already counts it.
   mainWebContentsIds.add(win.webContents.id)
+  // Before the first show (the window stays hidden until window:ready), and
+  // again after every load: a reload may start at the host's zoom.
+  applyInterfaceSize(win)
+  win.webContents.on('did-finish-load', () => applyInterfaceSize(win))
 
   if (isDev) {
     win.loadURL('http://localhost:5173/#/dashboard')
@@ -1009,7 +1048,9 @@ function addOverlayToPool(display: Electron.Display): BrowserWindow {
   // renderers live for the whole session, one per display, so every byte
   // the entry pulls in is paid N times.
   if (isDev) {
-    win.loadURL('http://localhost:5173/overlay.html')
+    // Its own host in dev, so the main window's zoom doesn't reach it
+    // (DEV_SIDE_WINDOW_ORIGIN in load-route.ts).
+    win.loadURL(`${DEV_SIDE_WINDOW_ORIGIN}/overlay.html`)
   } else {
     win.loadFile(join(__dirname, '../renderer/overlay.html'))
   }
@@ -1369,6 +1410,15 @@ app.whenReady().then(async () => {
   // (the dev server's full reload).
   app.on('web-contents-created', (_e, contents) => {
     contents.setWindowOpenHandler(() => ({ action: 'deny' }))
+    // Only the main window takes the interface size; every other window
+    // (capture overlays, recording toolbar and border, drawing layer,
+    // recorder) is held at 1 after each load (2026-12-11). They draw at
+    // screen coordinates, so a zoom would misplace picks and strokes.
+    if (contents.getType() === 'window') {
+      contents.on('did-finish-load', () => {
+        if (!mainWebContentsIds.has(contents.id) && contents.getZoomFactor() !== 1) contents.setZoomFactor(1)
+      })
+    }
     contents.on('will-navigate', (event, url) => {
       try {
         const to = new URL(url)
@@ -2597,6 +2647,7 @@ app.whenReady().then(async () => {
     if (key === 'openLumiaAfter' && !OPEN_LUMIA_WHEN.includes(value as OpenLumiaWhen)) return
     if (key === 'recordCountdown' && !RECORD_COUNTDOWNS.includes(value as number)) return
     if (key === 'addWatermark' && typeof value !== 'boolean') return
+    if (key === 'interfaceSize' && toInterfaceSize(value) !== value) return
     // The save folder only through its dialog (settings:chooseCaptureFolder).
     if (key === 'captureFolder' || key === 'pastCaptureFolders' || key === 'wallpaperBefore') return
     setSetting(key, value as AppSettings[typeof key])
@@ -2605,6 +2656,7 @@ app.whenReady().then(async () => {
     if (key === 'captureSelfWindow') setMacPickIncludeSelf(value === true)
     if (key === 'saveEditHistory' && value === false) return historyStore.editHistory.clear()
     if (key === 'autoUpdateWhenHidden') applyAutoUpdateSetting()
+    if (key === 'interfaceSize') applyInterfaceSize()
     if (key === 'themeAccent' || key === 'themeLightBase' || key === 'themeDarkBase') {
       // Every window restyles live (pooled overlays included); the native
       // chrome follows the base.

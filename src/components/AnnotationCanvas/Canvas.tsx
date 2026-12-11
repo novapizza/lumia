@@ -1436,6 +1436,41 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
       [openTextEntry, readOnly, scale],
     )
 
+    // The pointer at full precision (2026-12-11). Chromium gives mouse events
+    // whole CSS px; above 100% interface size a CSS px is more than a screen
+    // point, so shapes landed up to one CSS px from the pointer. The pointer
+    // event Chromium sends just before each mouse event carries the same
+    // point with its fraction. The gestures stay on mouse events (same order
+    // with the pan handler, touch and pen as before) and only take their
+    // coordinates from it.
+    const pointerClientRef = useRef<{ x: number; y: number } | null>(null)
+    useEffect(() => {
+      const keep = (e: PointerEvent) => { pointerClientRef.current = { x: e.clientX, y: e.clientY } }
+      window.addEventListener('pointerdown', keep, true)
+      window.addEventListener('pointermove', keep, true)
+      window.addEventListener('pointerup', keep, true)
+      return () => {
+        window.removeEventListener('pointerdown', keep, true)
+        window.removeEventListener('pointermove', keep, true)
+        window.removeEventListener('pointerup', keep, true)
+      }
+    }, [])
+    // A mouse event's point at full precision: the last pointer event's when
+    // it is the same point (within the mouse event's rounding), else the
+    // mouse event's own (a synthetic event, no pointer event before it).
+    const preciseClient = useCallback((e: MouseEvent) => {
+      const p = pointerClientRef.current
+      return p && Math.abs(p.x - e.clientX) < 1 && Math.abs(p.y - e.clientY) < 1 ? p : { x: e.clientX, y: e.clientY }
+    }, [])
+    // Konva's getPointerPosition() for a mouse event, at full precision.
+    const stagePointer = useCallback((stage: Konva.Stage, e: MouseEvent) => {
+      const c = preciseClient(e)
+      const r = stage.content.getBoundingClientRect()
+      const sx = stage.content.clientWidth ? r.width / stage.content.clientWidth : 1
+      const sy = stage.content.clientHeight ? r.height / stage.content.clientHeight : 1
+      return { x: (c.x - r.left) / sx, y: (c.y - r.top) / sy }
+    }, [preciseClient])
+
     // ── Drawing handlers ──────────────────────────────────────────────────────
     const handleMouseDown = useCallback(
       (e: Konva.KonvaEventObject<MouseEvent>) => {
@@ -1447,7 +1482,7 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
           // Empty canvas (the image counts, it doesn't listen): start a
           // selection box; a press that doesn't move just deselects.
           if (e.target === e.target.getStage()) {
-            const raw = e.target.getStage()!.getPointerPosition()!
+            const raw = stagePointer(e.target.getStage()!, e.evt)
             const p = { x: raw.x / scale, y: raw.y / scale }
             const add = e.evt.shiftKey || e.evt.metaKey || e.evt.ctrlKey
             setMarquee({ x0: p.x, y0: p.y, x1: p.x, y1: p.y, add })
@@ -1459,7 +1494,7 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
         const dh = deleteHandleRef.current
         if (dh && (e.target === dh || dh.isAncestorOf(e.target))) return
 
-        const raw = e.target.getStage()!.getPointerPosition()!
+        const raw = stagePointer(e.target.getStage()!, e.evt)
         const pos = { x: raw.x / scale, y: raw.y / scale }
 
         // Only Cursor selects and moves shapes (2026-11-23): a drawing tool
@@ -1479,7 +1514,7 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
         }
         startDrawing(pos)
       },
-      [tool, scale, readOnly, openTextEntry, startDrawing, objectIdFromTarget],
+      [tool, scale, readOnly, openTextEntry, startDrawing, objectIdFromTarget, stagePointer],
     )
 
     // Every point the pointer passed in the current pen stroke, kept while
@@ -1550,13 +1585,13 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
           return
         }
         if (!isDrawing || !currentObj) return
-        const raw = e.target.getStage()!.getPointerPosition()!
+        const raw = stagePointer(e.target.getStage()!, e.evt)
         const pos = { x: raw.x / scale, y: raw.y / scale }
         if (isFreehand(currentObj.type)) penTrailRef.current.push(pos.x, pos.y)
         lastDrawPosRef.current = pos
         updateDrawing(pos, isHoldDown(keysRef.current.constrain, e.evt, heldKeysRef.current, isMac))
       },
-      [isDrawing, currentObj, scale, updateDrawing],
+      [isDrawing, currentObj, scale, updateDrawing, stagePointer],
     )
 
     // The straight-line key (`constrain`, Shift by default) pressed or
@@ -1667,10 +1702,11 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
     const handleAreaMouseDown = useCallback((e: React.MouseEvent) => {
       if (readOnly || tool !== 'none' || e.button !== 0 || dragKeyHeldRef.current || handModeRef.current) return
       if (stageWrapRef.current?.contains(e.target as Node)) return
-      const p = clientToImage(e.clientX, e.clientY)
+      const c = preciseClient(e.nativeEvent)
+      const p = clientToImage(c.x, c.y)
       const add = e.shiftKey || e.metaKey || e.ctrlKey
       setMarquee({ x0: p.x, y0: p.y, x1: p.x, y1: p.y, add })
-    }, [readOnly, tool, clientToImage])
+    }, [readOnly, tool, clientToImage, preciseClient])
 
     // While a selection box is open it follows the pointer anywhere in the
     // window and closes on release, wherever that happens.
@@ -1679,7 +1715,8 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
       if (!marqueeOn) return
       const onMove = (e: MouseEvent) => {
         if (!(e.buttons & 1)) return
-        const p = clientToImage(e.clientX, e.clientY)
+        const c = preciseClient(e)
+        const p = clientToImage(c.x, c.y)
         setMarquee(m => (m ? { ...m, x1: p.x, y1: p.y } : m))
       }
       const onUp = (e: MouseEvent) => {
@@ -1692,7 +1729,7 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
         window.removeEventListener('mousemove', onMove)
         window.removeEventListener('mouseup', onUp)
       }
-    }, [marqueeOn, clientToImage, handleMouseUp])
+    }, [marqueeOn, clientToImage, handleMouseUp, preciseClient])
 
     // Bake a Konva node's transient transform (drag offset + resize scale)
     // back into the persisted DrawObject geometry, then zero the node so the
@@ -2281,7 +2318,7 @@ const AnnotationCanvas = forwardRef<CanvasHandle, Props>(
 
           {/* Text-entry overlay. Rendered INSIDE the stage wrapper (the
               centered + panned absolute div) so screenX/screenY — which come
-              from stage.getPointerPosition() and are stage-content-relative —
+              from stagePointer() (getPointerPosition at full precision) and are stage-content-relative —
               map straight to the input's position. Placing it in the outer
               container instead would shift it by the centering offset and pan,
               landing the input away from where the user clicked. */}

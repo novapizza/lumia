@@ -1,6 +1,7 @@
 import Store from 'electron-store'
 import { validPick, type ThemePicks } from '../shared/theme-colors'
 import { DEFAULT_ANNOTATION_COLOR } from '../shared/annotation'
+import { toInterfaceSize, type InterfaceSize } from '../shared/interface-size'
 import type { WallpaperPhoto, WallpaperSourceId } from '../shared/wallpapers'
 import { access } from 'fs/promises'
 import { homedir } from 'os'
@@ -107,6 +108,10 @@ export interface AppSettings {
   /** The app bar's light / dark button (2026-11-25, Settings › Appearance).
    *  Off: hidden, and Appearance offers the mode instead. */
   showThemeButton: boolean
+  /** Settings › Appearance › Choose interface size (2026-12-11): the main
+   *  window's zoom, one of INTERFACE_SIZES in shared/interface-size.ts.
+   *  Read through toInterfaceSize. */
+  interfaceSize: InterfaceSize
   /** The image and video editors' keys the user changed, per editor, as
    *  { actionId: binding } (Settings › Hotkeys, 2026-11-24; replaces the
    *  same day's `dragKey`). Only changed keys are stored; defaults live in
@@ -200,6 +205,7 @@ const store = new Store<AppSettings>({
     openLumiaAfter: 'open',
     trayActions: [],
     showThemeButton: true,
+    interfaceSize: 1,
     editorKeys: {},
     printScreenAsCapture: PRINT_SCREEN_DEFAULT,
     autoUpdateWhenHidden: false,
@@ -304,6 +310,7 @@ export function getSettings(): AppSettings {
     openLumiaAfter: s.openLumiaAfter,
     trayActions: s.trayActions,
     showThemeButton: s.showThemeButton,
+    interfaceSize: toInterfaceSize(s.interfaceSize),
     editorKeys: s.editorKeys,
     printScreenAsCapture: s.printScreenAsCapture,
     autoUpdateWhenHidden: s.autoUpdateWhenHidden,
