@@ -44,6 +44,9 @@ interface AppSettings {
   trayActions: string[]
   /** The app bar's light / dark button; off hides it (Settings › Appearance). */
   showThemeButton: boolean
+  /** The main window's zoom (Settings › Appearance › Choose interface size),
+   *  one of INTERFACE_SIZES in shared/interface-size.ts. */
+  interfaceSize: number
   /** Editor keys the user changed, per editor (src/lib/editor-keys.ts). */
   editorKeys: { image?: Record<string, string>; video?: Record<string, string> }
   printScreenAsCapture: boolean
