@@ -954,6 +954,20 @@ function createMainWindow(startHidden = false): BrowserWindow {
     win.hide()
   })
 
+  // Cmd+W (Ctrl+W on Windows) closes the window like the red / X button:
+  // it goes through the close handler above, so the app stays in the tray.
+  // Handled here because the main window has no menu (setMenu(null)) and
+  // the macOS app menu has no Close item. Overlays and recording windows
+  // are separate windows and don't get this (2026-12-21).
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown' || input.isAutoRepeat) return
+    if (input.key.toLowerCase() !== 'w' || input.shift || input.alt) return
+    const mod = isMac ? input.meta && !input.control : input.control && !input.meta
+    if (!mod) return
+    event.preventDefault()
+    win.close()
+  })
+
   win.on('hide', () => { dockTrace('main window hide'); scheduleAutoInstall() })
   // A drag on the AppBar (a window drag region) never reaches the page, so
   // tell the renderer the window is moving: it clears any text selection,
