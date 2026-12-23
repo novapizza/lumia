@@ -41,6 +41,7 @@ interface AppSettings {
   captureFolderPath: string
   trayActions: string[]
   showThemeButton: boolean
+  showCaptureButtons: boolean
   interfaceSize: InterfaceSize
   themeAccent: string | null
   themeLightBase: string | null
@@ -67,6 +68,7 @@ const DEFAULT_SETTINGS: AppSettings = {
   captureFolderPath: '',
   trayActions: [],
   showThemeButton: true,
+  showCaptureButtons: false,
   interfaceSize: 1,
   themeAccent: null,
   themeLightBase: null,
@@ -261,6 +263,7 @@ export default function Settings() {
         captureFolderPath: s.captureFolderPath ?? '',
         trayActions: Array.isArray(s.trayActions) ? s.trayActions : [],
         showThemeButton: s.showThemeButton !== false,
+        showCaptureButtons: s.showCaptureButtons === true,
         interfaceSize: toInterfaceSize(s.interfaceSize),
         themeAccent: s.themeAccent ?? null,
         themeLightBase: s.themeLightBase ?? null,
@@ -570,6 +573,16 @@ export default function Settings() {
                   }
                 >
                   <Toggle checked={settings.printScreenAsCapture} onChange={handlePrintScreenAsCaptureChange} label="Use PrintScreen" />
+                </Row>
+                {/* The Dashboard's strip of capture and record buttons
+                    (CaptureButtons in Dashboard.tsx, 2026-12-23): for people
+                    who don't remember the hotkeys. */}
+                <Row label="Show capture buttons" description="Buttons on the Dashboard for each capture and recording.">
+                  <Toggle
+                    checked={settings.showCaptureButtons}
+                    onChange={v => { update('showCaptureButtons', v); void window.electronAPI?.setSetting('showCaptureButtons', v) }}
+                    label="Show capture buttons"
+                  />
                 </Row>
                 {/* The recording toolbar's "Starting in" (RecordingToolbar.tsx;
                     main sends the seconds with the countdown signal). */}

@@ -44,6 +44,8 @@ interface AppSettings {
   trayActions: string[]
   /** The app bar's light / dark button; off hides it (Settings › Appearance). */
   showThemeButton: boolean
+  /** The Dashboard's capture and record buttons (Settings › General). */
+  showCaptureButtons: boolean
   /** The main window's zoom (Settings › Appearance › Choose interface size),
    *  one of INTERFACE_SIZES in shared/interface-size.ts. */
   interfaceSize: number

@@ -9,6 +9,15 @@ verbatim. Its helpers are still in `src/windows/dashboard/Dashboard.tsx`
 (`mediaKind` / `selectMediaKind`, `hotkeys`, `handleCapture`,
 `handleRecordVideo`, scroll launch, `extStatus`, `showExtSetup`, `captureSelf`).
 
+**Back as a setting (2026-12-23):** Settings › General › Show capture buttons
+(`showCaptureButtons`, default off) shows a strip under the AppBar with the
+Image and Video tiles redrawn in the current style (`CaptureButtons` in
+`Dashboard.tsx`): Capture (Region, Window, Screen, All screens) and Record
+(Region, Window, Screen), framed `BUTTON`s with the kind-coloured icon, the
+hotkey in the tooltip. No kind toggle, greeting, Scroll tiles, extension
+setup or "Include Lumia's own window" (that one is Settings › General › Show
+Lumia window). The verbatim JSX below is still the old launcher.
+
 ## What it had, top to bottom
 
 1. **Kind toggle** (`MediaKindToggle`, left): segmented Image / Video / Scroll.
