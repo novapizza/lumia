@@ -108,6 +108,10 @@ export interface AppSettings {
   /** The app bar's light / dark button (2026-11-25, Settings › Appearance).
    *  Off: hidden, and Appearance offers the mode instead. */
   showThemeButton: boolean
+  /** Settings › General › Show capture buttons (2026-12-23): a row of
+   *  capture and record buttons on the Dashboard, for people who don't use
+   *  the hotkeys (the launcher removed on 2026-11-18, redrawn). Default off. */
+  showCaptureButtons: boolean
   /** Settings › Appearance › Choose interface size (2026-12-11): the main
    *  window's zoom, one of INTERFACE_SIZES in shared/interface-size.ts.
    *  Read through toInterfaceSize. */
@@ -205,6 +209,7 @@ const store = new Store<AppSettings>({
     openLumiaAfter: 'open',
     trayActions: [],
     showThemeButton: true,
+    showCaptureButtons: false,
     interfaceSize: 1,
     editorKeys: {},
     printScreenAsCapture: PRINT_SCREEN_DEFAULT,
@@ -310,6 +315,7 @@ export function getSettings(): AppSettings {
     openLumiaAfter: s.openLumiaAfter,
     trayActions: s.trayActions,
     showThemeButton: s.showThemeButton,
+    showCaptureButtons: s.showCaptureButtons,
     interfaceSize: toInterfaceSize(s.interfaceSize),
     editorKeys: s.editorKeys,
     printScreenAsCapture: s.printScreenAsCapture,

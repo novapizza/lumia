@@ -4,7 +4,7 @@ import type { HistoryItem } from '../../types'
 import { durationParts, formatDimensions, recordingLengthMs, fileTipText } from '../../utils/captureLabels'
 import { useSelectGestures } from './useSelectGestures'
 import { ClipActionButton } from '../../components/ClipActionButton'
-import { ICON_BUTTON_FRAME } from '../../components/button-classes'
+import { BUTTON, ICON_BUTTON_FRAME } from '../../components/button-classes'
 import { OnStrip } from '../../components/OnStrip'
 import BrowserPickerDialog from '../../components/BrowserPickerDialog'
 import { DaySections } from '../../components/DaySections'
@@ -52,7 +52,7 @@ const CAPTURE_MODES: { mode: CaptureMode; icon: string; label: string }[] = [
   { mode: 'region',     icon: 'crop',        label: 'Region' },
   { mode: 'window',     icon: 'web_asset',   label: 'Window' },
   { mode: 'screen',     icon: 'monitor',     label: 'Screen' },
-  { mode: 'all-screen', icon: 'tv_displays', label: 'All Screens' },
+  { mode: 'all-screen', icon: 'tv_displays', label: 'All screens' },
 ]
 
 const VIDEO_MODES: { mode: VideoMode; icon: string; label: string }[] = [
@@ -84,6 +84,68 @@ function KeyCombo({ keys }: { keys: string[] }) {
   )
 }
 
+/** A hotkey as a tooltip shows it: "Ctrl+Shift+1" (Cmd for CommandOrControl
+ *  on macOS). */
+function hotkeyText(accel: string | undefined): string {
+  if (!accel) return ''
+  const mac = window.electronAPI?.platform === 'darwin'
+  return accel.split('+').map(k => (k === 'CommandOrControl' || k === 'CmdOrCtrl') ? (mac ? 'Cmd' : 'Ctrl') : k).join('+')
+}
+
+/** The Dashboard's capture and record buttons (Settings › General › Show
+ *  capture buttons, default off; 2026-12-23): for people who don't remember
+ *  the hotkeys. A strip under the AppBar, Capture (images) and Record
+ *  (video) 40px apart, each a row of framed buttons 12px apart, the icon in
+ *  the kind's colour; the hotkey in the tooltip ("Region (Ctrl+Shift+1)").
+ *  No Scroll: from Lumia's own window the automatic pick has no browser in
+ *  front, and the extension's setup help went with the old launcher. Where
+ *  the strip is narrower than the labels need (a small window, a large
+ *  interface size) the buttons drop their labels and keep icon + tooltip.
+ *  The launcher removed on 2026-11-18 (design/DASHBOARD-TOP-SECTION.md),
+ *  redrawn in the current style. */
+function CaptureButtons({ hotkeys, onCapture, onRecord }: {
+  hotkeys: Record<string, string>
+  onCapture: (mode: CaptureMode) => void
+  onRecord: (mode: VideoMode) => void
+}) {
+  const group = (
+    title: string,
+    kindClass: string,
+    items: { key: string; icon: string; label: string; action: string; run: () => void }[],
+  ) => (
+    <div role="group" aria-label={title} className="flex items-center gap-3">
+      <span className="text-xs font-medium text-fg-secondary">{title}</span>
+      {items.map(it => {
+        const keys = hotkeyText(hotkeys[it.action])
+        return (
+          <button
+            key={it.key}
+            onClick={it.run}
+            data-tip={keys ? `${it.label} (${keys})` : it.label}
+            aria-label={`${title} ${it.label.toLowerCase()}`}
+            className={BUTTON}
+          >
+            <Icon name={it.icon} className={`text-[16px] ${kindClass}`} />
+            <span className="hidden @min-[880px]:inline">{it.label}</span>
+          </button>
+        )
+      })}
+    </div>
+  )
+  return (
+    <div className="@container flex-shrink-0 bg-toolbar edge-b app-drag select-none">
+      <div className="flex items-center gap-10 px-5 py-2.5">
+        {group('Capture', 'text-kind-image', CAPTURE_MODES.map(m => ({
+          key: m.mode, icon: m.icon, label: m.label, action: MODE_ACTION[m.mode], run: () => onCapture(m.mode),
+        })))}
+        {group('Record', 'text-kind-video', VIDEO_MODES.map(m => ({
+          key: m.mode, icon: m.icon, label: m.label, action: VIDEO_MODE_ACTION[m.mode], run: () => onRecord(m.mode),
+        })))}
+      </div>
+    </div>
+  )
+}
+
 function getGreeting(): string {
   const h = new Date().getHours()
   if (h < 5) return 'Late night session'
@@ -101,6 +163,7 @@ export default function Dashboard() {
     return saved === 'screenshot' || saved === 'recording' ? saved : 'all'
   })
   const [hotkeys, setHotkeys] = useState<Record<string, string>>({})
+  const [showCaptureButtons, setShowCaptureButtons] = useState(false)
   const [mediaKind, setMediaKind] = useState<MediaKind>('image')
   const [captureSelf, setCaptureSelf] = useState(false)
   const [scrollMethod, setScrollMethod] = useState<ScrollMethod>('screen')
@@ -150,6 +213,11 @@ export default function Dashboard() {
     const refreshGdriveReady = () => {
       window.electronAPI?.getSettings().then(s => {
         setGdriveReady(!!(s?.googleDriveConnected && s?.googleDriveFolderId))
+        // The capture buttons (Settings › General) and their hotkeys'
+        // tooltips; read again on focus like Drive.
+        const show = s?.showCaptureButtons === true
+        setShowCaptureButtons(show)
+        if (show) window.electronAPI?.getHotkeys().then(h => { if (h) setHotkeys(h) })
       })
     }
     refreshGdriveReady()
@@ -605,7 +673,12 @@ export default function Dashboard() {
       {/* The top section (kind toggle, greeting, capture tiles, scroll setup,
           "include Lumia's own window") is removed for now; see
           design/DASHBOARD-TOP-SECTION.md. Its helpers (MediaKindToggle,
-          CAPTURE_MODES, VIDEO_MODES, extension status) are still in this file. */}
+          CAPTURE_MODES, VIDEO_MODES, extension status) are still in this file.
+          The capture and record tiles are back as a setting (2026-12-23):
+          CaptureButtons, above. */}
+      {showCaptureButtons && (
+        <CaptureButtons hotkeys={hotkeys} onCapture={handleCapture} onRecord={handleVideo} />
+      )}
 
       {/* ── Recent / History ── */}
       <section className="flex-1 min-h-0 flex flex-col">
