@@ -34,6 +34,25 @@ export type { Release, ReleaseNote }
 
 export const RELEASES: Release[] = [
   {
+    version: '3.2.0',
+    date: '2026-12-23',
+    notes: [
+      {
+        title: 'Make Lumia bigger',
+        text: 'Pick 110%, 125% or 150% in “Settings › Appearance › Choose interface size” to make text, icons and buttons larger.',
+      },
+      {
+        title: 'Start captures from the Dashboard',
+        text: 'Switch on “Settings › General › Show capture buttons” for a button per capture and recording. Hover one to see its hotkey.',
+      },
+      {
+        kind: 'improve',
+        title: 'Close the window with ⌘W',
+        text: 'Ctrl+W on Windows.',
+      },
+    ],
+  },
+  {
     version: '3.1.1',
     date: '2026-12-02',
     notes: [
